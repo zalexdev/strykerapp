@@ -98,9 +98,13 @@ public class Core {
     public final static String SHELL = "bash";
     public final static String CHROOT_ROOT = "/data/local/stryker/release";
 
-    public final static String CHROOT_MARKER_VERSION = "6.5";
+    // the marker tracks tree compatibility, not the APK version or archive bytes
+    // keep the marker that 6.5 and 6.5.1 wrote for this tree
+    public final static String CHROOT_MARKER_VERSION = "chroot-debian-trixie-uml".equals(BuildConfig.CHROOT_ID)
+            ? "6.5" : BuildConfig.CHROOT_ID;
     public final static String CHROOT_MARKER = CHROOT_ROOT + "/" + CHROOT_MARKER_VERSION;
-    private final static String[] LEGACY_CHROOT_MARKERS = {"6.0", "4.0"};
+    // hasLegacyChroot() checks the current marker before these older names
+    private final static String[] LEGACY_CHROOT_MARKERS = {"6.0", "4.0", "6.5"};
     public final static String HIDDEN_MAC = "XX:XX:XX:XX:XX:XX";
     public final String versionName = BuildConfig.VERSION_NAME;
     public final int versionInt = BuildConfig.VERSION_CODE;

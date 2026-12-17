@@ -1,16 +1,53 @@
 # The kernels and root filesystems Stryker runs
 
-Everything the app downloads at install time is built by the scripts in this
-directory. Issue #79 asked for these; this is them, and the same scripts are
-what produce the published releases, not a cleaned-up approximation of them.
+[issue #79](https://github.com/zalexdev/strykerapp/issues/79) covers the image scripts.
+they do not build every file in the APK.
+QEMU and libslirp remain prebuilt inputs.
+UML needs an external source tree and an Android NDK.
+
+## what CI does with this
+
+[Chroot](../.github/workflows/chroot.yml) runs `images/build-all.sh` on two independent runners.
+each runner builds the Debian archive, VM kernel, initrd and disk in a privileged container.
+CI pins the builder, binfmt, kernel archive and Debian snapshot.
+it skips UML and optional drivers.
+the guest uses live Debian repositories after installation.
+
+`BUILDINFO.txt` records the build inputs, `packages.tsv` lists guest packages and `artifacts.tsv` records sizes and SHA-256 values.
+only a successful audit makes the build available to `images/publish.sh`.
+`compare` checks the SHA-256 values of all nine release files, not the GitHub ZIP archives.
+a difference stops publication. the publish job checks the downloaded files against the second build again.
+
+the archive omits the `ldconfig` cache of device and inode numbers but keeps `/etc/ld.so.cache`.
+`mkfs.ext4 -d` copies the tree without a writable mount. use e2fsprogs 1.47.2 as in CI.
+the disk uses a fixed clock, a UUID and a directory hash seed derived from the archive and kernel release.
+
+only a manual run on `main` with `publish` enabled creates a release.
+tags use `<prefix>-<run-id>`, with `chroot` as the default prefix.
+retries keep the tag so a failed job can use files from the same run.
+the release keeps the previous URLs intact while you review the new manifest.
+allow GitHub Actions to create pull requests under Settings → Actions → General → Workflow permissions.
+
+for a local build, create the output directory as your user before you run the privileged steps.
+use Python 3.11 or later to stage the files:
 
 ```sh
-sudo images/build-all.sh                  # everything, in dependency order
-images/publish.sh https://github.com/zalexdev/strykerapp/releases/download
+mkdir --parents images/out/
+sudo SNAPSHOT=20261201T000000Z SKIP_UML=1 SKIP_DRIVERS=1 images/build-all.sh
+CHROOT_TAG='<tag>' ROOTLESS_TAG='<tag>' images/publish.sh 'https://github.com/<owner>/<repo>/releases/download'
 ```
 
-Nothing here knows what machine it is on, and nothing here needs a machine
-that has been set up in a particular way beyond the packages listed below.
+`images/publish.sh` stages files under `images/out/publish/` without uploading them.
+set `APPLY=1` to update the local manifest too.
+`CHROOT_ONLY=1` on `images/build-all.sh` skips the kernels and disk, even if an earlier run left VM files.
+`CHROOT_VERSION` changes the compatibility marker only when existing installations need a new tree.
+older clients still read `core.chroot64` and `core.chroot32` directly.
+
+run the offline tests without root or network access:
+
+```sh
+python3 -I -B -m unittest discover --start-directory images/tests --verbose
+```
 
 ## What it makes
 
@@ -24,33 +61,26 @@ that has been set up in a particular way beyond the packages listed below.
 | `chroot64-debian.tar.gz` | chroot | the same Debian, as a tarball |
 | `stryker-driver-*.deb` | either | out-of-tree WiFi drivers, installed on demand |
 
-**One kernel source, one Debian tree.** Both kernels are built from the arm64
-UML port's checkout — `ARCH=um SUBARCH=arm64` for one, `ARCH=arm64` for the
-other — and both engines then run the same userspace, packed twice. That is
-deliberate: when the two are built from different releases they differ in which
-drivers they have, which mac80211 they have and which bugs, and "works in the
-VM, not in UML" becomes a week of bisecting. Built this way the only difference
-between the engines is how the kernel is executed.
+a local build can use one arm64 UML checkout for both kernels.
+`ARCH=um SUBARCH=arm64` selects UML, and `ARCH=arm64` selects the VM kernel.
+this keeps both kernels on the same driver and mac80211 revisions.
+CI builds only the VM kernel and keeps the existing UML entries.
 
 The port's changes outside `arch/um` are two added `#include` lines, in
 `arch/arm64/kernel/module-plts.c` and `arch/arm64/lib/insn.c`, both so the UML
 build can see declarations it otherwise misses. An `ARCH=arm64` build from that
 tree is therefore the upstream kernel of whatever it is based on.
 
-If the tree is sitting on a release candidate and you want a released kernel for
-the VM, `KVER=6.18.49 images/kernel/build-vm.sh` downloads and verifies a
-tarball from kernel.org instead.
+set `KVER_FORCED=1` to skip automatic detection of a local kernel tree.
+without `TREE`, the VM build checks Linux 6.18.49 against the pinned kernel.org checksum.
+for a different archive, supply both `KVER` and `KERNEL_SHA256`.
 
-## Requirements
+## requirements
 
-```sh
-apt install debootstrap qemu-user-static binfmt-support e2fsprogs \
-            gcc-aarch64-linux-gnu bc flex bison libssl-dev dpkg-dev
-```
-
-Root, because the rootfs build mounts a loop device and makes device nodes.
-The UML kernel additionally needs an Android NDK — `build-uml.sh` looks in the
-usual places and says where it looked if it finds none.
+use the Debian packages in the [CI build step](../.github/workflows/chroot.yml).
+local builds also need arm64 binfmt registration and root access for mounts and device nodes.
+`dpkg-dev` supplies the package index tool for optional local drivers.
+`build-uml.sh` reports where it looked for the Android NDK if it cannot find one.
 
 ## The three things this changed, and why
 
@@ -94,29 +124,21 @@ Both engines used to be reached the same way:
 socat TCP-LISTEN:1050,fork EXEC:/bin/sh
 ```
 
-A root shell, no authentication, and the phone forwards a loopback port to it —
-so any other app on the device had root in the guest. The image also carried a
-root password hash in `/etc/shadow`, the same one in every copy anybody ever
-downloaded, with `PasswordAuthentication yes`.
+the old loopback port gave other apps root access to the guest without authentication.
+every copy also had the same root password hash in `/etc/shadow` and `PasswordAuthentication yes`.
 
-Now: `sshd`, key only, root password locked. The app generates a keypair on the
-phone and drops the public half into the share; `stryker-guest-init` installs
-it before sshd starts. Host keys are generated on first boot — never shipped,
-because an image containing host keys means every install answers with the same
-key — and the fingerprint is written back into the share so the app can pin the
-real one instead of trusting whatever answers first.
+now the root password stays locked and `sshd` accepts only keys.
+the app generates a key pair on the phone and puts the public key in the share.
+`stryker-guest-init` installs it before `sshd` starts.
+the guest generates unique host keys at first boot and sends the fingerprint through the share.
+this lets the app pin the host key instead of trusting the first response.
 
 `rootfs/audit.sh` fails a build that reintroduces any of this.
 
 ### Nothing from the build machine
 
-`rootfs/scrub.sh` removes it, `rootfs/audit.sh` looks for what is left, and the
-audit runs as the last step of `build-all.sh` so a release cannot be cut
-without it. Kernel builds get `KBUILD_BUILD_USER`/`HOST`/`TIMESTAMP` pinned in
-`lib/common.sh`, because otherwise the builder's login and hostname are in
-`/proc/version` on every install for the life of that image — and with them
-pinned, two builds of the same commit produce the same bytes, so anyone can
-check that a published `Image` is what these scripts make of that source.
+`rootfs/audit.sh` checks the tree after `rootfs/scrub.sh` and checks the final VM disk separately.
+`lib/common.sh` sets `KBUILD_BUILD_USER`, `KBUILD_BUILD_HOST` and `KBUILD_BUILD_TIMESTAMP` so `/proc/version` does not expose the builder's identity.
 
 The audit cannot prove an image is clean. It checks the places where things of
 this kind have actually turned up, and it is written to be read and added to.
@@ -125,16 +147,17 @@ this kind have actually turned up, and it is written to be read and added to.
 
 ```
 images/
-  build-all.sh          everything, in dependency order
-  publish.sh            checksums + the stryker_manifest.json block
+  build-all.sh          everything, in dependency order (CHROOT_ONLY=1 for just the chroot)
+  publish.sh            checksums + the stryker_manifest.json block (APPLY=1 writes it)
   lib/common.sh         identity pinning, deterministic tar/gzip
+  lib/update-manifest.py  writes a built artifact into stryker_manifest.json
   kernel/
     build-vm.sh         arm64 Image for qemu -M virt
     build-uml.sh        ARCH=um SUBARCH=arm64, against bionic, static
     config/
       vm.config         what -M virt needs, and what to leave out
       uml.config        what a kernel with no hardware needs
-      usb.config        what a passed-through device becomes -- shared
+      vm-trim.config    optional VM kernel exclusions
       wireless.config   every USB adapter -- shared by both kernels
   tools/
     build-umusb.sh      the USB/IP server, bionic + static, for the app
@@ -165,23 +188,15 @@ maps onto the phone's loopback — because `attach_store()` looks the socket up 
 the file table of whoever writes to sysfs, so it has to be a socket the guest
 itself owns. An inherited descriptor is simpler and cannot work.
 
-Once the device has enumerated, the two are the same question again, which is
-what `usb.config` is for: it holds the class drivers — serial, storage, HID,
-bluetooth — and `vhci-hcd` itself, and both kernels merge it. They did not
-always. The device half was written out in `vm.config` and repeated, shorter, in
-`uml.config`, so an FTDI cable or a flash drive passed into the VM came up and
-the same device passed into UML enumerated and bound nothing. Not by any
-decision — the second list was just written later.
+both `vm.config` and `uml.config` set `CONFIG_USBIP_VHCI_HCD`.
+the class drivers can differ, so enumeration alone does not prove that both engines support the device.
 
 A device that binds no driver is still not a failure: both guests give it a
 `/dev/bus/usb` node, which is what libusb opens and what `docker run --device`
 takes.
 
-## Order matters
+## build order
 
-`build-all.sh` runs the parts in the order they depend on: the rootfs needs the
-VM kernel's modules to build an initrd against, and the driver packages need
-that kernel's *build tree* — headers of the same version are not enough, and a
-mismatch surfaces as "invalid module format" after the user has already
-installed the package. Run by hand in another order you get an image with no
-`/lib/modules`, which is exactly the state issue #82 describes.
+`build-all.sh` builds the VM kernel before the rootfs.
+without its modules, the initrd build stops instead of shipping an incomplete disk (#82).
+optional driver packages need the kernel build tree, not only headers with the same version.
