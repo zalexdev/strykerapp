@@ -1,0 +1,133 @@
+name: Chroot
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'create a release and propose a manifest update'
+        type: boolean
+        default: false
+      tag:
+        description: 'release prefix, followed by the run ID'
+        type: string
+        default: chroot
+  push:
+    branches: [main]
+    paths: ['images/**', '.github/workflows/chroot.yml']
+  schedule:
+    # check that the pinned sources are still available each Monday
+    - cron: '17 5 * * 1'
+
+permissions:
+  contents: read
+
+concurrency: chroot-${{ github.ref }}
+
+env:
+  # retries of individual jobs must use the same release paths
+  TAG: ${{ inputs.tag || 'chroot' }}-${{ github.run_id }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      matrix:
+        copy: [first, second]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: check the release prefix
+        run: |
+          [[ $TAG =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+          git check-ref-format "refs/tags/$TAG"
+      # debootstrap uses arm64 binfmt, and the audit mounts the ext4 image
+      - name: build and audit the chroot and VM together
+        env:
+          BUILDER: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+          BINFMT: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          SNAPSHOT: 20261201T000000Z
+        run: |
+          mkdir --parents images/out/
+          docker run --rm --privileged "$BINFMT" --install arm64
+          docker run --rm --privileged --workdir /src/ \
+            --volume "$GITHUB_WORKSPACE/:/src/" \
+            --volume /proc/sys/fs/binfmt_misc/:/host-binfmt/:ro \
+            --volume /etc/ssl/certs/ca-certificates.crt:/tmp/ca.crt:ro \
+            --env BUILDER --env BINFMT --env SNAPSHOT --env GITHUB_SHA \
+            --env BINFMT_DIR=/host-binfmt/ --env SKIP_UML=1 --env SKIP_DRIVERS=1 \
+            --env DEBIAN_FRONTEND=noninteractive "$BUILDER" bash -e -u -o pipefail -c '
+              rm --force /etc/apt/sources.list.d/debian.sources
+              printf "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s/ trixie main\n" "$SNAPSHOT" > /etc/apt/sources.list
+              # the base image lacks the OpenSSL link to the system CA bundle
+              apt-get --option Acquire::https::CaInfo=/tmp/ca.crt --error-on=any update --quiet
+              apt-get --option Acquire::https::CaInfo=/tmp/ca.crt install --assume-yes --no-install-recommends \
+                debootstrap qemu-user-static ca-certificates wget e2fsprogs \
+                build-essential gcc-aarch64-linux-gnu bc flex bison libssl-dev libelf-dev \
+                curl xz-utils kmod python3 rsync zstd cpio
+              images/build-all.sh
+            '
+          sudo chown --recursive "$USER" images/out/
+      - name: stage only the audited files from this run
+        shell: bash
+        run: |
+          CHROOT_TAG="$TAG" ROOTLESS_TAG="$TAG" images/publish.sh "https://github.com/$GITHUB_REPOSITORY/releases/download"
+          cd images/out/publish/
+          sha256sum "$TAG"/{chroot64-debian.tar.gz,Image,Image.config,initrd.img,rootfs.imgz} \
+            packages.tsv BUILDINFO.txt artifacts.tsv manifest-fragment.json | tee "$RUNNER_TEMP/${{ matrix.copy }}.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checksums-${{ matrix.copy }}
+          path: ${{ runner.temp }}/${{ matrix.copy }}.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.copy == 'first'
+        with:
+          name: images-${{ env.TAG }}
+          path: images/out/publish/
+          if-no-files-found: error
+          compression-level: 0
+
+  compare:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: checksums-*
+          merge-multiple: true
+      - run: diff --unified first.sha256 second.sha256
+
+  publish:
+    needs: compare
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images-${{ env.TAG }}
+          path: dist/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checksums-second
+      - name: check the downloaded files against the independent build
+        working-directory: dist/
+        run: sha256sum --check --strict ../second.sha256
+      - name: publish one complete VM set and propose the reviewed checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I images/lib/update-manifest.py stryker_manifest.json --fragment dist/manifest-fragment.json \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          bash .github/scripts/release.sh --target "$GITHUB_SHA" --latest=false \
+            --title "Stryker images $TAG" --notes-file dist/BUILDINFO.txt -- \
+            "dist/$TAG"/{chroot64-debian.tar.gz,Image,Image.config,initrd.img,rootfs.imgz} \
+            dist/BUILDINFO.txt dist/artifacts.tsv dist/packages.tsv dist/manifest-fragment.json
+          .github/scripts/manifest-pr.sh "manifest/$TAG-$GITHUB_RUN_ATTEMPT" "manifest: $TAG" dist/BUILDINFO.txt

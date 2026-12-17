@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.res.AssetManager;
 
 import com.zalexdev.stryker.ota.QemuDownloader;
+import com.zalexdev.stryker.ota.RemoteManifest;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -160,9 +161,8 @@ public final class QemuInstaller {
                 log(p, 3, "Cannot create " + base.getAbsolutePath());
                 return Outcome.FAILED;
             }
-            QemuDownloader.Bundle b = QemuDownloader.resolve(context);
-
             boolean needsQemu = target != EngineType.UML;
+            RemoteManifest.RootlessAssets b = QemuDownloader.resolve(context, !needsQemu);
 
             if (needsQemu) {
                 stage(p, Stage.EXTRACTING_KERNEL);
@@ -235,10 +235,10 @@ public final class QemuInstaller {
         }
     }
 
-    private static String fetch(com.zalexdev.stryker.ota.RemoteManifest.Asset asset, File dest,
+    private static String fetch(RemoteManifest.Asset asset, File dest,
                                 String label, Progress p) {
         if (asset == null || !asset.isUsable()) {
-            String why = "no download URL in the manifest";
+            String why = "missing or invalid URL, size or SHA-256 in the manifest";
             log(p, 3, label + ": " + why);
             return why;
         }

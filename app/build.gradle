@@ -2,6 +2,25 @@ plugins {
     id 'com.android.application'
 }
 
+// use the override for source archives, then github origin, then upstream
+def strykerRepo = project.findProperty('strykerRepo')?.toString()?.trim()
+if (!strykerRepo) {
+    try {
+        def remote = providers.exec {
+            commandLine 'git', 'config', '--get', 'remote.origin.url'
+            ignoreExitValue = true
+        }.standardOutput.asText.get().trim()
+        def match = (remote =~ /^(?:git@github\.com:|https?:\/\/(?:[^\@\/]+\@)?github\.com\/)([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?$/)
+        if (match.matches()) strykerRepo = "${match.group(1)}/${match.group(2)}"
+    } catch (Exception ignored) {
+    }
+}
+strykerRepo = strykerRepo ?: 'zalexdev/strykerapp'
+if (!(strykerRepo ==~ /[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+/)) {
+    throw new GradleException("strykerRepo must look like <owner>/<repo>, got: '${strykerRepo}'")
+}
+logger.info("strykerRepo = ${strykerRepo}")
+
 android {
     namespace 'com.zalexdev.stryker'
     compileSdk 37
@@ -13,6 +32,27 @@ android {
         targetSdk 37
         versionCode 651
         versionName "6.5.1"
+
+        buildConfigField "String", "REPO", "\"${strykerRepo}\""
+
+        // keep fallback metadata together without rewriting asset URLs
+        def manifest = new groovy.json.JsonSlurper().parse(rootProject.file('stryker_manifest.json'))
+        def code = versionCode
+        def compatible = { preferred, legacy ->
+            [preferred, legacy].find { it != null && code >= (it.min_version_code ?: 0) }
+        }
+        def core = compatible(manifest.core.debian_v2, manifest.core.debian)
+        def guest = compatible(manifest.rootless_v2, manifest.rootless)
+        def assets = [core?.chroot64, guest?.qemu, guest?.kernel, guest?.initrd, guest?.libslirp, guest?.rootfs]
+        if (!core?.version || !(core.version ==~ /[A-Za-z0-9_-]+/) || !assets.every {
+            it?.url?.startsWith('https://') && (it.sha256 ==~ /[0-9a-fA-F]{64}/) && it.size instanceof Number && it.size > 0
+        }) {
+            throw new GradleException('invalid fallback assets or chroot version in stryker_manifest.json')
+        }
+        // serialize the selected blocks as JSON, then escape that JSON for a Java literal
+        def snapshot = groovy.json.JsonOutput.toJson([core: [debian: core], rootless: guest])
+        buildConfigField 'String', 'FALLBACK_MANIFEST', groovy.json.JsonOutput.toJson(snapshot)
+        buildConfigField 'String', 'CHROOT_ID', groovy.json.JsonOutput.toJson(core.version)
 
         ndk {
             abiFilters 'arm64-v8a'

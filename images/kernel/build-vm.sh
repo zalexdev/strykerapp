@@ -55,41 +55,33 @@ if [ -n "${TREE:-}" ]; then
 	if [ -n "$(git -C "$SRC" status --porcelain 2>/dev/null | head -1)" ]; then
 		warn "the tree has uncommitted changes; this build is not reproducible"
 	fi
-elif [ ! -d "$SRC" ]; then
+else
+	# https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc
+	if [ "$KVER" = 6.18.49 ]; then
+		KERNEL_SHA256=ae826f33111fea6f1d279dde7299d7463c8dfd204aeb75a8fb5432bc60a28191
+	fi
+	: "${KERNEL_SHA256:?supply KERNEL_SHA256 for a custom kernel version}"
+	if [ -d "$SRC" ]; then
+		rm --recursive --force "$SRC"
+	fi
 	if [ ! -f "$ARCH_DIR/$tarball" ]; then
 		say "fetching $tarball"
-		curl -fL --progress-bar -o "$ARCH_DIR/$tarball.part" "$base/$tarball"
+		curl --fail --location --progress-bar --output "$ARCH_DIR/$tarball.part" "$base/$tarball"
 		mv "$ARCH_DIR/$tarball.part" "$ARCH_DIR/$tarball"
 	fi
-	say "verifying $tarball"
-	curl -fsL -o "$ARCH_DIR/sha256sums.asc" "$base/sha256sums.asc" || true
-	if [ -s "$ARCH_DIR/sha256sums.asc" ]; then
-		want=$(grep " $tarball\$" "$ARCH_DIR/sha256sums.asc" | awk '{print $1}' | head -1)
-		got=$(sha256_of "$ARCH_DIR/$tarball")
-		[ -n "$want" ] || die "kernel.org's sha256sums.asc does not list $tarball"
-		[ "$want" = "$got" ] || die "checksum mismatch for $tarball
-  published $want
-  got       $got"
-		info "sha256 matches kernel.org: $got"
-		if command -v gpg >/dev/null && gpg --verify "$ARCH_DIR/sha256sums.asc" \
-				>/dev/null 2>&1; then
-			info "sha256sums.asc signature verified"
-		else
-			warn "sha256sums.asc signature NOT checked (no gpg, or kernel.org"
-			warn "keys not in the keyring). The checksum above still binds the"
-			warn "tarball to that file; import the keys to bind the file too."
-		fi
-	else
-		warn "could not fetch sha256sums.asc -- tarball NOT verified"
-	fi
+	[ "$(sha256_of "$ARCH_DIR/$tarball")" = "$KERNEL_SHA256" ] || die "checksum mismatch for $tarball"
 	say "unpacking"
-	tar -C "$ARCH_DIR" -xf "$ARCH_DIR/$tarball"
+	tar --directory="$ARCH_DIR" --extract --file="$ARCH_DIR/$tarball"
 fi
 [ -f "$SRC/Makefile" ] || die "no kernel source at $SRC"
 
 mkdir -p "$O"
 
-stamp="$SRC@$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo "$KVER")"
+if [ -n "${TREE:-}" ]; then
+	stamp="$SRC@$(git -C "$SRC" rev-parse HEAD 2>/dev/null || printf unknown)"
+else
+	stamp="linux-$KVER@$KERNEL_SHA256"
+fi
 had=$(cat "$O/.stryker-source" 2>/dev/null || true)
 if [ -e "$O/.config" ] || [ -n "$(ls -A "$O" 2>/dev/null)" ]; then
 	if [ "$had" != "$stamp" ]; then
