@@ -23,27 +23,37 @@ public final class GuestExec {
 
     private GuestExec() {}
 
-    private static String wrap(String command) {
+    // Per-session nonce: output from the command (a banner, an SSID, ...)
+    // containing the old fixed marker must not fake completion/exit 0.
+    // Session's reader translates the real nonce line back to the plain
+    // EXIT_SENTINEL prefix existing consumers check for, and swallows
+    // marker-like lines that do not carry this session's nonce.
+    private static String newSentinel() {
+        return EXIT_SENTINEL + java.util.UUID.randomUUID().toString().replace("-", "") + ":";
+    }
+
+    private static String wrap(String command, String sentinel) {
         return "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin${PATH:+:$PATH}; "
                 + "export HOME=/root LANG=C.UTF-8; "
                 + command
-                + "\nprintf '\\n" + EXIT_SENTINEL + "%s\\n' \"$?\"\n";
+                + "\nprintf '\\n" + sentinel + "%s\\n' \"$?\"\n";
     }
 
-    private static String wrapJob(String command, String jobId) {
+    private static String wrapJob(String command, String jobId, String sentinel) {
         String script = JOB_DIR + "/stryker-" + jobId + ".sh";
         String pidFile = JOB_DIR + "/stryker-" + jobId + ".pid";
+        String eof = JOB_EOF + sentinel.substring(EXIT_SENTINEL.length());
         return "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin${PATH:+:$PATH}; "
                 + "export HOME=/root LANG=C.UTF-8; "
-                + "cat > " + script + " <<'" + JOB_EOF + "'\n"
+                + "cat > " + script + " <<'" + eof + "'\n"
                 + "echo $$ > " + pidFile + "\n"
                 + command + "\n"
-                + JOB_EOF + "\n"
+                + eof + "\n"
                 + "if command -v setsid >/dev/null 2>&1; then setsid sh " + script + " & "
                 + "else sh " + script + " & fi\n"
                 + "__stryker_job=$!\n"
                 + "wait $__stryker_job\n"
-                + "printf '\\n" + EXIT_SENTINEL + "%s\\n' \"$?\"\n"
+                + "printf '\\n" + sentinel + "%s\\n' \"$?\"\n"
                 + "rm -f " + script + " " + pidFile + "\n";
     }
 
@@ -64,7 +74,7 @@ public final class GuestExec {
             s = open(command);
             s.setReadTimeout(READ_TIMEOUT_MS);
             String line;
-            while ((line = s.reader.readLine()) != null) {
+            while ((line = s.readLine()) != null) {
                 if (line.startsWith(EXIT_SENTINEL)) {
                     try { s.exitCode = Integer.parseInt(line.substring(EXIT_SENTINEL.length()).trim()); }
                     catch (NumberFormatException ignored) {}
@@ -126,12 +136,14 @@ public final class GuestExec {
     }
 
     private static Session connect(String command, String jobId) throws IOException {
-        String payload = jobId == null ? wrap(command) : wrapJob(command, jobId);
+        String sentinel = newSentinel();
+        String payload = jobId == null ? wrap(command, sentinel)
+                : wrapJob(command, jobId, sentinel);
         try {
             ChannelExec channel = GuestSsh.exec("sh -c " + singleQuote(payload));
             InputStream input = channel.getInputStream();
             channel.connect(20_000);
-            return new Session(channel, input, jobId);
+            return new Session(channel, input, jobId, sentinel);
         } catch (com.jcraft.jsch.JSchException e) {
             GuestSsh.dropIfDead();
             throw new IOException(e.getMessage(), e);
@@ -162,22 +174,148 @@ public final class GuestExec {
         public volatile int exitCode = -1;
 
         private final String jobId;
+        private final String sentinel;
         private volatile boolean closed;
 
-        Session(ChannelExec channel, InputStream input, String jobId) {
+        Session(ChannelExec channel, InputStream input, String jobId, String sentinel) {
             this.channel = channel;
             this.jobId = jobId;
+            this.sentinel = sentinel;
             this.input = input;
-            this.reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+            this.reader = new SentinelReader(
+                    new InputStreamReader(input, StandardCharsets.UTF_8), sentinel);
+        }
+
+        // Drops marker-like lines without this session's nonce and
+        // rewrites the real completion line to the plain prefix.
+        private static final class SentinelReader extends BufferedReader {
+            private final String sentinel;
+            private String pending = "";
+
+            SentinelReader(java.io.Reader in, String sentinel) {
+                super(in);
+                this.sentinel = sentinel;
+            }
+
+            @Override
+            public String readLine() throws IOException {
+                if (!pending.isEmpty()) {
+                    // Remainder of a line partially consumed via read().
+                    int nl = pending.indexOf('\n');
+                    if (nl >= 0) {
+                        String line = pending.substring(0, nl);
+                        pending = pending.substring(nl + 1);
+                        return line;
+                    }
+                    String prefix = pending;
+                    pending = "";
+                    String rest = readLine();
+                    return rest == null ? prefix : prefix + rest;
+                }
+                String line;
+                while ((line = super.readLine()) != null) {
+                    if (line.startsWith(sentinel)) {
+                        return EXIT_SENTINEL + line.substring(sentinel.length());
+                    }
+                    if (line.startsWith(EXIT_SENTINEL)) continue;
+                    return line;
+                }
+                return null;
+            }
+
+            @Override
+            public int read(char[] cbuf, int off, int len) throws IOException {
+                if (len == 0) return 0;
+                if (pending.isEmpty()) {
+                    String line = readLine();
+                    if (line == null) return -1;
+                    pending = line + "\n";
+                }
+                int n = Math.min(len, pending.length());
+                pending.getChars(0, n, cbuf, off);
+                pending = pending.substring(n);
+                return n;
+            }
+
+            @Override
+            public int read() throws IOException {
+                char[] one = new char[1];
+                int n = read(one, 0, 1);
+                return n < 0 ? -1 : one[0];
+            }
         }
 
         public static final String SENTINEL = EXIT_SENTINEL;
 
+        // Per-session read timeout. This must NOT call
+        // channel.getSession().setTimeout(): the SSH session (and its
+        // socket) is shared by every concurrent guest command, so one
+        // caller's timeout used to apply to all of them. Instead a pump
+        // thread feeds a queue and readLine()/read() poll it with the
+        // deadline. Do not mix these with direct reader use.
+        private volatile int readTimeoutMs = 0;
+        private final java.util.concurrent.BlockingQueue<Object> queue =
+                new java.util.concurrent.LinkedBlockingQueue<>();
+        private volatile boolean pumpStarted = false;
+        private String chunkPending = "";
+        private static final Object EOF = new Object();
+
         public void setReadTimeout(int ms) {
-            try {
-                channel.getSession().setTimeout(ms);
-            } catch (Exception ignored) {
+            readTimeoutMs = ms;
+        }
+
+        private void startPump() {
+            if (pumpStarted) return;
+            synchronized (this) {
+                if (pumpStarted) return;
+                pumpStarted = true;
             }
+            Thread pump = new Thread(() -> {
+                try {
+                    String line;
+                    while ((line = reader.readLine()) != null) queue.offer(line);
+                } catch (IOException e) {
+                    queue.offer(e);
+                    return;
+                }
+                queue.offer(EOF);
+            }, "guest-exec-pump");
+            pump.setDaemon(true);
+            pump.start();
+        }
+
+        public String readLine() throws IOException {
+            startPump();
+            Object item;
+            try {
+                item = readTimeoutMs > 0
+                        ? queue.poll(readTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        : queue.take();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("interrupted", e);
+            }
+            if (item == null) {
+                throw new java.net.SocketTimeoutException("guest read timed out");
+            }
+            if (item == EOF) {
+                queue.offer(EOF);
+                return null;
+            }
+            if (item instanceof IOException) throw (IOException) item;
+            return (String) item;
+        }
+
+        public int read(char[] buf) throws IOException {
+            if (chunkPending.isEmpty()) {
+                String line = readLine();
+                if (line == null) return -1;
+                chunkPending = line + "\n";
+            }
+            int n = Math.min(buf.length, chunkPending.length());
+            chunkPending.getChars(0, n, buf, 0);
+            chunkPending = chunkPending.substring(n);
+            return n;
         }
 
         public void close() {

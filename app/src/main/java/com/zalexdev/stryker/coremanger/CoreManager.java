@@ -337,7 +337,7 @@ public class CoreManager extends Fragment {
     private void installPipDirect(String q) {
         toaster(getString(R.string.core_mgr_installing, q));
         new Thread(() -> {
-            boolean ok = Core.contains(core.customChrootCommand("pip3 install --break-system-packages " + q), "Successfully installed");
+            boolean ok = Core.contains(core.customChrootCommand("pip3 install --break-system-packages -- " + Apt.shellQuote(q)), "Successfully installed");
             ui(() -> {
                 toaster(getString(ok ? R.string.core_mgr_install_ok : R.string.core_mgr_install_failed, q));
                 if (ok) reloadInstalled();

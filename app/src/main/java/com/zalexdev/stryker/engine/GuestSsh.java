@@ -142,10 +142,12 @@ public final class GuestSsh {
         File share = shareDir;
         if (share == null) throw new IOException("no share directory configured");
         File dir = new File(share, SHARE_SSH_DIR);
-        dir.mkdirs();
+        SafeStaging.ensureRealDir(dir);
         byte[] pub = readAll(publicKey());
         File dst = new File(dir, SHARE_AUTHORIZED_KEYS);
-        try (OutputStream out = new FileOutputStream(dst)) {
+        // O_EXCL create: a planted authorized_keys symlink in the share
+        // must not redirect this write outside it.
+        try (OutputStream out = SafeStaging.createNew(dst)) {
             out.write(pub);
             out.flush();
         }

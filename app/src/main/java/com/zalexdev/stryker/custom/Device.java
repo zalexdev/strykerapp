@@ -42,27 +42,30 @@ public class Device {
     public void guessos(){
         ArrayList<Port> ports = getPorts();
         for (Port port : ports) {
-            if (port.getPortNumber().contains("21") || port.getPortNumber().contains("22") || port.getPortNumber().contains("23")) {
+            // Exact port numbers: substring matching made 122/221 look
+            // like SSH (22), 4450 like SMB (445), and so on.
+            String pn = port.getPortNumber() == null ? "" : port.getPortNumber().trim();
+            if (pn.equals("21") || pn.equals("22") || pn.equals("23")) {
                 setOs("Linux");
                 setImage(R.drawable.linux);
             }
-            if (port.getPortNumber().contains("554") || port.getPortNumber().contains("37777")) {
+            if (pn.equals("554") || pn.equals("37777")) {
                 setOs("Secure Camera");
                 setImage(R.drawable.nest_cam_indoor);
             }
-            if (port.getPortNumber().contains("9100")) {
+            if (pn.equals("9100")) {
                 setOs("Printer");
                 setImage(R.drawable.printer);
             }
-            if (port.getPortNumber().contains("2336") || port.getPortNumber().contains("3004") || port.getPortNumber().contains("3031")) {
+            if (pn.equals("2336") || pn.equals("3004") || pn.equals("3031")) {
                 setOs("IOS/MACOS");
                 setImage(R.drawable.apple);
             }
-            if (port.getPortNumber().contains("3389") || port.getPortNumber().contains("135") || port.getPortNumber().contains("136") || port.getPortNumber().contains("137") || port.getPortNumber().contains("138") || port.getPortNumber().contains("139") || port.getPortNumber().contains("5357") || port.getPortNumber().contains("445") || port.getPortNumber().contains("903")) {
+            if (pn.equals("3389") || pn.equals("135") || pn.equals("136") || pn.equals("137") || pn.equals("138") || pn.equals("139") || pn.equals("5357") || pn.equals("445") || pn.equals("903")) {
                 setOs("Windows");
                 setImage(R.drawable.windows);
             }
-            if (port.getPortNumber().contains("1900")) {
+            if (pn.equals("1900")) {
                 setOs("Linux");
                 setImage(R.drawable.router);
             }

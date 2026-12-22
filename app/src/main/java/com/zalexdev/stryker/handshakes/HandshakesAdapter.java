@@ -27,6 +27,7 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.textfield.TextInputEditText;
 import com.zalexdev.stryker.R;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.handshakes.utils.BruteHandshake;
 import com.zalexdev.stryker.handshakes.utils.BruteJobs;
 import com.zalexdev.stryker.utils.Core;
@@ -481,9 +482,10 @@ public class HandshakesAdapter extends RecyclerView.Adapter<HandshakesAdapter.Vi
             toaster("Uploading " + displayName);
             new Thread(() -> {
                 ArrayList<String> result = core.customChrootCommand(
-                        "curl -s -X POST -F \"email=" + email + "\" -F \"file=@"
-                                + core.guestShare() + "/captured/" + displayName
-                                + "\" https://api.onlinehashcrack.com");
+                        "curl -s -X POST -F " + Apt.shellQuote("email=" + email)
+                                + " -F " + Apt.shellQuote("file=@" + core.guestShare()
+                                        + "/captured/" + displayName)
+                                + " https://api.onlinehashcrack.com");
                 UploadResult outcome = parseUploadResult(result);
                 activity.runOnUiThread(() -> {
                     switch (outcome.outcome) {
@@ -631,7 +633,7 @@ public class HandshakesAdapter extends RecyclerView.Adapter<HandshakesAdapter.Vi
                     File f = captureFile(path);
                     boolean deleted = f.delete();
                     if (!deleted && f.exists()) {
-                        core.customCommand("rm -f '" + f.getAbsolutePath() + "'");
+                        core.customCommand("rm -f -- " + Apt.shellQuote(f.getAbsolutePath()));
                         deleted = !f.exists();
                     }
                     if (deleted) {

@@ -402,12 +402,9 @@ public class InstallService extends Service {
                 + "|| (nohup /usr/lib/snapd/snapd >/tmp/snapd.log 2>&1 &); "
                 + "sleep 8; snap wait system seed.loaded >/dev/null 2>&1; "
                 + "snap install metasploit-framework || echo '×snap install failed'; fi");
-        c.add("command -v msfconsole >/dev/null 2>&1 || echo '×Trying the Rapid7 installer'");
-        c.add("command -v msfconsole >/dev/null 2>&1 || "
-                + "(curl -fsSL https://raw.githubusercontent.com/rapid7/metasploit-omnibus/master/"
-                + "config/templates/metasploit-framework-wrappers/msfupdate.erb -o /tmp/msfinstall "
-                + "&& chmod 0755 /tmp/msfinstall && /tmp/msfinstall) "
-                + "|| echo '×Rapid7 installer unavailable, building from source'");
+        // No download-and-execute installer script from a moving branch:
+        // snap above, or the source clone below, are the install paths.
+        c.add("command -v msfconsole >/dev/null 2>&1 || echo '×Building metasploit from source'");
         c.add("command -v msfconsole >/dev/null 2>&1 || "
                 + "(rm -rf /opt/metasploit-framework && git clone --depth 1 "
                 + "https://github.com/rapid7/metasploit-framework /opt/metasploit-framework)");
@@ -481,20 +478,33 @@ public class InstallService extends Service {
         c.add("echo ×Detecting architecture");
         c.add("NARCH=linux_arm64; echo \"×Target $NARCH\"");
         c.add("echo ×Resolving latest nuclei release");
-        c.add("NURL=$(curl -fsSL https://api.github.com/repos/projectdiscovery/nuclei/releases/latest "
-                + "| tr ',' '\\n' | grep browser_download_url | grep \"$NARCH\" | grep '\\.zip\"' "
-                + "| head -1 | cut -d'\"' -f4)");
+        c.add("curl -fsSL https://api.github.com/repos/projectdiscovery/nuclei/releases/latest "
+                + "-o /tmp/nuclei-release.json");
+        c.add("NURL=$(tr ',' '\\n' < /tmp/nuclei-release.json | grep browser_download_url "
+                + "| grep \"$NARCH\" | grep '\\.zip\"' | head -1 | cut -d'\"' -f4)");
+        c.add("NSUM=$(tr ',' '\\n' < /tmp/nuclei-release.json | grep browser_download_url "
+                + "| grep checksums | head -1 | cut -d'\"' -f4)");
         c.add("[ -n \"$NURL\" ] || echo '×Could not resolve a release URL'");
         c.add("echo \"×Downloading $NURL\"");
-        c.add("curl -fL --retry 3 --retry-delay 2 -o /tmp/nuclei.zip \"$NURL\"");
+        c.add("[ -n \"$NURL\" ] && curl -fL --retry 3 --retry-delay 2 -o /tmp/nuclei.zip \"$NURL\"");
+        c.add("echo ×Verifying checksum");
+        c.add("rm -f /tmp/nuclei.verified; "
+                + "if [ -n \"$NSUM\" ] && curl -fsSL -o /tmp/nuclei-checksums.txt \"$NSUM\" "
+                + "&& (cd /tmp && grep \" $(basename \"$NURL\")$\" nuclei-checksums.txt "
+                + "| sed 's/ .*$/  nuclei.zip/' | sha256sum -c -); "
+                + "then touch /tmp/nuclei.verified; echo '×Checksum verified'; "
+                + "else echo '×Checksum verification failed — refusing to install'; "
+                + "rm -f /tmp/nuclei.zip; fi");
         c.add("echo ×Unpacking binary");
         c.add("rm -rf /tmp/nuclei-x; mkdir -p /tmp/nuclei-x");
-        c.add("unzip -o /tmp/nuclei.zip -d /tmp/nuclei-x");
+        c.add("[ -f /tmp/nuclei.verified ] && unzip -o /tmp/nuclei.zip -d /tmp/nuclei-x");
         c.add("NBIN=$(find /tmp/nuclei-x -type f -name nuclei 2>/dev/null | head -1)");
         c.add("[ -n \"$NBIN\" ] || NBIN=$(find /tmp/nuclei-x -type f -size +1M -exec ls -S {} + 2>/dev/null | head -1)");
-        c.add("if [ -n \"$NBIN\" ]; then cp -f \"$NBIN\" /usr/bin/nuclei && chmod 0755 /usr/bin/nuclei; "
-                + "else echo 'nothing that looks like a binary in the archive'; fi");
-        c.add("rm -rf /tmp/nuclei-x /tmp/nuclei.zip");
+        c.add("if [ -f /tmp/nuclei.verified ] && [ -n \"$NBIN\" ]; then "
+                + "cp -f \"$NBIN\" /usr/bin/nuclei && chmod 0755 /usr/bin/nuclei; "
+                + "else echo 'nothing verified to install'; fi");
+        c.add("rm -rf /tmp/nuclei-x /tmp/nuclei.zip /tmp/nuclei.verified "
+                + "/tmp/nuclei-checksums.txt /tmp/nuclei-release.json");
         c.add("if [ -x /usr/bin/nuclei ]; then echo '×Binary in place'; "
                 + "else echo '×Binary missing — nothing was deployed'; fi");
         c.add("echo ×Fetching template library");
@@ -536,23 +546,37 @@ public class InstallService extends Service {
                 + "i?86) CARCH=linux_386;; esac; echo \"×Target $CARCH\"");
 
         c.add("echo ×Resolving latest cameradar release");
-        c.add("CDURL=$(curl -fsSL https://api.github.com/repos/Ullaakut/cameradar/releases/latest "
-                + "| tr ',' '\\n' | grep browser_download_url | grep \"$CARCH\" | grep '\\.tar\\.gz' "
-                + "| head -1 | cut -d'\"' -f4)");
+        c.add("curl -fsSL https://api.github.com/repos/Ullaakut/cameradar/releases/latest "
+                + "-o /tmp/cameradar-release.json");
+        c.add("CDURL=$(tr ',' '\\n' < /tmp/cameradar-release.json | grep browser_download_url "
+                + "| grep \"$CARCH\" | grep '\\.tar\\.gz' | head -1 | cut -d'\"' -f4)");
+        c.add("CDSUM=$(tr ',' '\\n' < /tmp/cameradar-release.json | grep browser_download_url "
+                + "| grep checksums | head -1 | cut -d'\"' -f4)");
         c.add("[ -n \"$CDURL\" ] || echo '×Could not resolve a release URL'");
         c.add("echo \"×Downloading $CDURL\"");
         c.add("[ -n \"$CDURL\" ] && curl -fL --retry 3 --retry-delay 2 -o /tmp/cameradar.tar.gz \"$CDURL\"");
+        c.add("echo ×Verifying checksum");
+        c.add("rm -f /tmp/cameradar.verified; "
+                + "if [ -n \"$CDSUM\" ] && curl -fsSL -o /tmp/cameradar-checksums.txt \"$CDSUM\" "
+                + "&& (cd /tmp && grep \" $(basename \"$CDURL\")$\" cameradar-checksums.txt "
+                + "| sed 's/ .*$/  cameradar.tar.gz/' | sha256sum -c -); "
+                + "then touch /tmp/cameradar.verified; echo '×Checksum verified'; "
+                + "else echo '×Checksum verification failed — refusing to install'; "
+                + "rm -f /tmp/cameradar.tar.gz; fi");
 
         c.add("echo ×Unpacking binary");
         c.add("rm -rf /tmp/cameradar-x; mkdir -p /tmp/cameradar-x; "
-                + "tar -xzf /tmp/cameradar.tar.gz -C /tmp/cameradar-x 2>&1 | head -5");
+                + "[ -f /tmp/cameradar.verified ] && tar -xzf /tmp/cameradar.tar.gz "
+                + "-C /tmp/cameradar-x 2>&1 | head -5");
         c.add("CDBIN=$(find /tmp/cameradar-x -type f -name cameradar 2>/dev/null | head -1)");
         c.add("[ -n \"$CDBIN\" ] || CDBIN=$(find /tmp/cameradar-x -type f ! -name '*.md' ! -name '*.txt' "
                 + "! -name '*.json' ! -name 'LICENSE*' 2>/dev/null | head -1)");
-        c.add("if [ -n \"$CDBIN\" ]; then install -m 0755 \"$CDBIN\" /usr/bin/cameradar; "
-                + "else echo '×No binary inside the archive'; fi");
-        c.add("ln -sf /usr/bin/cameradar /usr/bin/radar");
-        c.add("rm -rf /tmp/cameradar.tar.gz /tmp/cameradar-x");
+        c.add("if [ -f /tmp/cameradar.verified ] && [ -n \"$CDBIN\" ]; then "
+                + "install -m 0755 \"$CDBIN\" /usr/bin/cameradar; "
+                + "else echo 'nothing verified to install'; fi");
+        c.add("[ -f /tmp/cameradar.verified ] && ln -sf /usr/bin/cameradar /usr/bin/radar");
+        c.add("rm -rf /tmp/cameradar.tar.gz /tmp/cameradar-x /tmp/cameradar.verified "
+                + "/tmp/cameradar-checksums.txt /tmp/cameradar-release.json");
 
         c.add("echo ×Checking dictionaries");
         c.add("[ -f /CORE/Cameradar/credentials.json ] && [ -f /CORE/Cameradar/routes ] "

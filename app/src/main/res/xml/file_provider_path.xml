@@ -1,15 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Only directories the app actually shares from. Whole-root entries
+     would let a planted symlink (e.g. in captured/) grant read access
+     to private files such as the guest SSH key. -->
 <paths>
+    <!-- Chroot share root: /sdcard/Stryker/{captured,msf,nmap,wordlists,...} -->
     <external-path
-        name="external"
-        path="." />
+        name="external_stryker"
+        path="Stryker/" />
+    <!-- Rootless share root + recordings under Android/data/<pkg>/files -->
     <external-files-path
-        name="external_files"
-        path="." />
+        name="external_files_stryker"
+        path="Stryker/" />
+    <external-files-path
+        name="external_files_recordings"
+        path="wpair-recordings/" />
+    <!-- Private files the app shares: log exports, update APK,
+         recordings fallback, UML share fallback -->
     <files-path
-        name="files"
-        path="." />
+        name="files_exports"
+        path="exports/" />
+    <files-path
+        name="files_updates"
+        path="updates/" />
+    <files-path
+        name="files_recordings"
+        path="wpair-recordings/" />
+    <files-path
+        name="files_uml_share"
+        path="uml/share/" />
+    <!-- Diagnostics bundle -->
     <cache-path
-        name="cache"
-        path="." />
+        name="cache_diagnostics"
+        path="diagnostics/" />
 </paths>

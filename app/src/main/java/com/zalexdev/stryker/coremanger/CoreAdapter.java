@@ -86,7 +86,7 @@ public class CoreAdapter extends RecyclerView.Adapter<CoreAdapter.ViewHolder> {
         new Thread(() -> {
             boolean ok;
             if (temp.isPythonPackage()) {
-                ok = Core.contains(core.customChrootCommand("pip install --break-system-packages " + temp.getName()), "Successfully installed");
+                ok = Core.contains(core.customChrootCommand("pip install --break-system-packages -- " + Apt.shellQuote(temp.getName())), "Successfully installed");
             } else {
                 core.customChrootCommand(TextUtils.join("; ", Apt.env()) + "; " + Apt.update()
                         + "; " + Apt.install(Apt.shellQuote(temp.getName())));
@@ -115,7 +115,7 @@ public class CoreAdapter extends RecyclerView.Adapter<CoreAdapter.ViewHolder> {
         new Thread(() -> {
             boolean ok;
             if (temp.isPythonPackage()) {
-                ok = Core.contains(core.customChrootCommand("pip uninstall " + temp.getName() + " -y"), "Successfully uninstalled");
+                ok = Core.contains(core.customChrootCommand("pip uninstall -y -- " + Apt.shellQuote(temp.getName())), "Successfully uninstalled");
             } else {
                 core.customChrootCommand(TextUtils.join("; ", Apt.env()) + "; "
                         + Apt.remove(Apt.shellQuote(temp.getName())));

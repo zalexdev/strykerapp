@@ -137,6 +137,9 @@ class NeoLangLexer {
         numberValue = getNextHexNumber(numberValue)
       } else if (currentChar == 'b' || currentChar == 'B') {
         numberValue = getNextBinaryNumber(numberValue)
+      } else if (currentChar == '.' || currentChar == '8' || currentChar == '9') {
+        // 0.5 / 08 are decimal, not octal.
+        numberValue = getNextDecimalNumber(numberValue)
       } else {
         numberValue = getNextOctalNumber(numberValue)
       }
@@ -159,7 +162,7 @@ class NeoLangLexer {
     var value = numberValue
     var loop = moveToNextChar()
     while (loop && currentChar in ('0'..'1')) {
-      value += value * 2 + currentChar.toNumber()
+      value = value * 2 + currentChar.toNumber()
       loop = moveToNextChar()
     }
     return value
@@ -169,14 +172,15 @@ class NeoLangLexer {
     var value = numberValue
     var loop = moveToNextChar()
     while (loop && (currentChar.isHexNumber())) {
-      value *= 16 + (currentChar.toInt().and(15)) + if (currentChar >= 'A') 9 else 0
+      value = value * 16 + (currentChar.toInt().and(15)) + if (currentChar >= 'A') 9 else 0
       loop = moveToNextChar()
     }
     return value
   }
 
   private fun getNextDecimalNumber(numberValue: Double): Double {
-    var floatPointMeet = false
+    // currentChar may already be the '.' of a leading-zero fraction (0.5).
+    var floatPointMeet = currentChar == '.'
     var floatPart: Double = 0.0
     var floatNumberCounter = 1
     var value = numberValue
@@ -192,7 +196,7 @@ class NeoLangLexer {
         }
         loop = moveToNextChar()
 
-      } else if (currentChar == '.') {
+      } else if (currentChar == '.' && !floatPointMeet) {
         floatPointMeet = true
         loop = moveToNextChar()
       } else {

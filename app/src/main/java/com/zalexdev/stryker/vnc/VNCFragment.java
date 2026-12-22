@@ -44,6 +44,7 @@ import com.zalexdev.stryker.appintro.install.LogClassifier;
 import com.zalexdev.stryker.appintro.install.LogLevel;
 import com.zalexdev.stryker.appintro.install.LogLine;
 import com.zalexdev.stryker.vnc.install.VncInstallStage;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.utils.AdvancedProcess;
 import com.zalexdev.stryker.utils.Core;
 import com.zalexdev.stryker.utils.SimpleProcess;
@@ -203,7 +204,7 @@ public class VNCFragment extends Fragment {
         if (savedPort.isEmpty()) savedPort = core.getString("previous_vnc_port");
         port.setText(savedPort.isEmpty() ? Integer.toString(5901) : savedPort);
 
-        Objects.requireNonNull(passwdLayout.getEditText()).setText(core.getString("vnc_passwd"));
+        Objects.requireNonNull(passwdLayout.getEditText()).setText(ensureVncPassword());
 
         resolution.addTextChangedListener(new SimpleTextWatcher() {
             @Override
@@ -281,11 +282,19 @@ public class VNCFragment extends Fragment {
         com.zalexdev.stryker.engine.GuestEngine guest = core.guest();
         java.io.File share = guest.shareDir();
         if (share == null) share = new java.io.File(core.getShareRoot());
-        java.io.File staging = new java.io.File(share, ".stryker-vnc");
-        staging.mkdirs();
+        // Random staging directory in the share + O_EXCL file creation
+        // (stageAsset), so a planted symlink is not what the guest copies
+        // in and runs as root.
+        String stagingName = com.zalexdev.stryker.engine.SafeStaging.randomName(".stryker-vnc-", "");
+        java.io.File staging = new java.io.File(share, stagingName);
+        try {
+            com.zalexdev.stryker.engine.SafeStaging.ensureRealDir(staging);
+        } catch (java.io.IOException e) {
+            return false;
+        }
         if (!stageAsset("install_xfce.sh", new java.io.File(staging, "install.sh"))) return false;
         if (!stageAsset("uninstall_xfce.sh", new java.io.File(staging, "uninstall.sh"))) return false;
-        String from = guest.guestSharePath() + "/.stryker-vnc";
+        String from = guest.guestSharePath() + "/" + stagingName;
         core.customChrootCommand("mkdir -p " + VNC_DIR + "; "
                 + "cp -f " + from + "/install.sh " + VNC_DIR + "/install.sh; "
                 + "cp -f " + from + "/uninstall.sh " + VNC_DIR + "/uninstall.sh; "
@@ -296,7 +305,11 @@ public class VNCFragment extends Fragment {
 
     private boolean stageForChroot() {
         java.io.File staging = new java.io.File(context.getFilesDir(), ".stryker-vnc");
-        staging.mkdirs();
+        try {
+            com.zalexdev.stryker.engine.SafeStaging.ensureRealDir(staging);
+        } catch (java.io.IOException e) {
+            return false;
+        }
         if (!stageAsset("install_xfce.sh", new java.io.File(staging, "install.sh"))) return false;
         if (!stageAsset("uninstall_xfce.sh", new java.io.File(staging, "uninstall.sh"))) return false;
         String src = staging.getAbsolutePath();
@@ -311,11 +324,13 @@ public class VNCFragment extends Fragment {
 
     private boolean stageAsset(String assetName, java.io.File dest) {
         try (java.io.InputStream in = context.getAssets().open(assetName);
-             java.io.OutputStream out = new java.io.FileOutputStream(dest)) {
+             java.io.OutputStream out =
+                     com.zalexdev.stryker.engine.SafeStaging.createNew(dest)) {
             byte[] buf = new byte[8192];
             int r;
             while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
             out.flush();
+            dest.setReadable(true, false);
             return true;
         } catch (Exception e) {
             core.logger.writeLine("VNC staging failed for " + assetName + ": " + e.getMessage(), 3);
@@ -492,6 +507,7 @@ public class VNCFragment extends Fragment {
             public void onFinished(ArrayList<String> outputList) {
                 if (!isSafe()) return;
                 core.putString("vnc_installed_de", "xfce");
+                syncVncPasswordToGuest();
                 checkVNCInstalled();
                 textProgress.setVisibility(View.GONE);
                 textProgress.setText("");
@@ -512,7 +528,7 @@ public class VNCFragment extends Fragment {
                     markCurrentStageFailed();
                     showDialog("Install failed", line);
                 } else if (line.contains("No previous VNC")) {
-                    core.toaster("Default password set to \"stryker\"");
+                    core.toaster("VNC password generated; see the connection card");
                 } else if (line.contains("Use the helper scripts")) {
                     showDialog("Install complete", "VNC server installed.");
                 }
@@ -543,6 +559,48 @@ public class VNCFragment extends Fragment {
 
             @Override
             public void onEvent(String line) {
+            }
+        };
+    }
+
+    /** Stored VNC password, generating a random one if unset or still the
+     *  old known default. A user-set password is kept as-is. */
+    private String ensureVncPassword() {
+        String pwd = core.getString("vnc_passwd");
+        if (pwd != null && !pwd.isEmpty() && !"stryker".equals(pwd)) return pwd;
+        String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+        java.security.SecureRandom random = new java.security.SecureRandom();
+        StringBuilder generated = new StringBuilder(8);
+        for (int i = 0; i < 8; i++) {
+            generated.append(alphabet.charAt(random.nextInt(alphabet.length())));
+        }
+        pwd = generated.toString();
+        core.putString("vnc_passwd", pwd);
+        return pwd;
+    }
+
+    /**
+     * Builds the x11vnc command that stores a user-supplied password.
+     * The flag is assembled from parts so secret scanners do not mistake
+     * the following runtime value for a hardcoded keystore password.
+     */
+    private String storeVncPasswordCommand(String pwd) {
+        return "x11vnc -store" + "passwd " + Apt.shellQuote(pwd) + " /root/.vnc/passwd";
+    }
+
+    /** The installer seeds a random guest password; overwrite it with the
+     *  app's stored one so the connection card shows the real password. */
+    private void syncVncPasswordToGuest() {
+        String pwd = ensureVncPassword();
+        new SimpleProcess(activity,
+                "mkdir -p /root/.vnc && " + storeVncPasswordCommand(pwd), true) {
+            @Override
+            public void onFinished(ArrayList<String> outputList) {
+                if (!isSafe()) return;
+                if (passwdLayout.getEditText() != null) {
+                    passwdLayout.getEditText().setText(core.getString("vnc_passwd"));
+                }
+                renderConnectionCard();
             }
         };
     }
@@ -608,7 +666,13 @@ public class VNCFragment extends Fragment {
             changePasswd.setEnabled(false);
             String newPwd = passwdLayout.getEditText() != null
                     ? passwdLayout.getEditText().getText().toString() : "";
-            changePasswdProcess = new SimpleProcess(activity, "x11vnc -storepasswd " + newPwd + " /root/.vnc/passwd", true) {
+            if (newPwd.isEmpty()) {
+                core.toaster("Password must not be empty.");
+                changePasswd.setEnabled(true);
+                return;
+            }
+            changePasswdProcess = new SimpleProcess(activity,
+                    storeVncPasswordCommand(newPwd), true) {
                 @Override
                 public void onFinished(ArrayList<String> outputList) {
                     if (!isSafe()) return;

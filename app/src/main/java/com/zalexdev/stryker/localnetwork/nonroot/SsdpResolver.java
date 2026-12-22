@@ -346,8 +346,10 @@ public final class SsdpResolver extends DiscoveryResolver {
             }
             int zone = host.indexOf('%');
             if (zone > 0) host = host.substring(0, zone);
-            if (host.equalsIgnoreCase(ip)) return true;
-            return IpRange.isIpv4(host) && net != null && net.inRange(host);
+            // LOCATION must point back at the sender itself; an in-range
+            // third-party host would let one LAN device make us fetch
+            // arbitrary URLs from another.
+            return host.equalsIgnoreCase(ip);
         } catch (Exception e) {
             return false;
         }

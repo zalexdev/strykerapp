@@ -24,6 +24,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 import com.zalexdev.stryker.R;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.logger.LogTool;
 import com.zalexdev.stryker.utils.Core;
 
@@ -58,6 +59,19 @@ public class WiFiHistoryFragment extends Fragment {
     }
 
     private void exportNetworks() {
+        // Plaintext passwords/PINs into shared storage: warn first.
+        new MaterialAlertDialogBuilder(context)
+                .setTitle("Export saved networks?")
+                .setMessage("This writes SSIDs, passwords and WPS PINs in "
+                        + "plaintext to " + core.getShareRoot()
+                        + "/saved_networks.csv, where other apps with "
+                        + "storage access can read them.")
+                .setNegativeButton(android.R.string.cancel, (di, i) -> { })
+                .setPositiveButton("Export", (di, i) -> exportNetworksConfirmed())
+                .show();
+    }
+
+    private void exportNetworksConfirmed() {
         try {
             ArrayList<ArrayList<String>> networks = core.getSavedNetworks();
             StringBuilder builder = new StringBuilder();
@@ -83,11 +97,13 @@ public class WiFiHistoryFragment extends Fragment {
                             .setMessage("Failed to write file, use write as root?")
                             .setPositiveButton(android.R.string.yes, (di, i) -> {
                                 String target = file.getAbsolutePath();
-                                core.customCommand("mkdir -p '" + shareDir.getAbsolutePath() + "'", true);
-                                core.customCommand(": > '" + target + "'", true);
+                                core.customCommand("mkdir -p "
+                                        + Apt.shellQuote(shareDir.getAbsolutePath()), true);
+                                core.customCommand(": > " + Apt.shellQuote(target), true);
                                 String[] lines = builder.toString().split("\n");
                                 for (String line : lines) {
-                                    core.customCommand("echo '" + line.replace("'", "'\\''") + "' >> '" + target + "'", true);
+                                    core.customCommand("printf '%s\\n' " + Apt.shellQuote(line)
+                                            + " >> " + Apt.shellQuote(target), true);
                                 }
                                 core.toaster("Saved networks exported to " + target);
                             })
@@ -127,12 +143,14 @@ public class WiFiHistoryFragment extends Fragment {
                 valueLayout.setError("File does not exist");
             } else if (!path.endsWith(".csv")) {
                 valueLayout.setError("File must be a csv");
-            } else if (!Core.contains(core.customCommand("cat " + path), "SSID,")) {
+            } else if (!Core.contains(core.customCommand(
+                    "cat -- " + Apt.shellQuote(path)), "SSID,")) {
                 valueLayout.setError("File is not a valid Stryker network file");
             } else {
                 try {
                     valueLayout.setError(null);
-                    ArrayList<String> networks = core.customCommand("cat " + path);
+                    ArrayList<String> networks = core.customCommand(
+                            "cat -- " + Apt.shellQuote(path));
                     for (int i = 1; i < networks.size(); i++) {
                         String[] split = networks.get(i).split(",", -1);
                         if (split.length < 4 || split[3].trim().isEmpty()) continue;
