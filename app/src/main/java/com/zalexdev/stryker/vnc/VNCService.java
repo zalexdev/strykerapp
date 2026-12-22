@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat;
 
 import com.zalexdev.stryker.MainActivity;
 import com.zalexdev.stryker.R;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.utils.Core;
 import com.zalexdev.stryker.utils.Utils;
 
@@ -127,8 +128,15 @@ public class VNCService extends Service {
         intent.setPackage(getPackageName());
         sendBroadcast(intent);
 
-        core.customChrootCommand("mkdir -p /tmp; setsid nohup vncserver-start -p " + port
-                + " -r " + resolution + " > /tmp/vncserver-start.log 2>&1 < /dev/null &");
+        int p = parsePort(port);
+        if (p <= 0 || resolution == null
+                || !resolution.trim().matches("[0-9]{2,5}x[0-9]{2,5}(x[0-9]{1,2})?")) {
+            core.logger.writeLine("VNC not started: invalid port or resolution", 3);
+            return;
+        }
+        core.customChrootCommand("mkdir -p /tmp; setsid nohup vncserver-start -p " + p
+                + " -r " + Apt.shellQuote(resolution.trim())
+                + " > /tmp/vncserver-start.log 2>&1 < /dev/null &");
         openPortForward(port);
     }
 

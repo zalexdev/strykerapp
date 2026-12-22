@@ -9,6 +9,7 @@ import android.view.View;
 
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 import com.zalexdev.stryker.custom.Device;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.utils.Core;
 
 import java.io.BufferedReader;
@@ -58,7 +59,7 @@ public class ScanLocalNetwork extends AsyncTask<Void, String, ArrayList<Device>>
             OutputStream stdin = process.getOutputStream();
             InputStream stderr = process.getErrorStream();
             InputStream stdout = process.getInputStream();
-            stdin.write((exec + "'nmap " + ip + " -sP -n --stats-every 1s'&&echo LOCALSCANFINISHED" + '\n').getBytes());
+            stdin.write((exec + Apt.shellQuote("nmap " + Apt.shellQuote(ip) + " -sP -n --stats-every 1s") + "&&echo LOCALSCANFINISHED" + '\n').getBytes());
             stdin.flush();
             stdin.close();
             ArrayList<String> nmapoutput = new ArrayList<>();

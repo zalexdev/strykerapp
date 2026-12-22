@@ -278,14 +278,17 @@ public class MACChangerFragment extends Fragment {
     }
 
     private String readInterfaceMac(String iface) {
+        if (!Core.isValidInterfaceName(iface)) return null;
         ArrayList<String> out = core.customCommand(
-                "ip addr show " + iface
+                "ip addr show " + Apt.shellQuote(iface)
                 + " | sed -n \"s/.*link\\/ether \\(\\([0-9A-f]\\{2\\}:\\)\\{5\\}[0-9A-f]\\{2\\}\\).*/\\1/p\"");
         return out.isEmpty() ? null : out.get(0);
     }
 
     private String readPermanentMac(String iface) {
-        ArrayList<String> out = core.customChrootCommand("macchanger -s " + iface);
+        if (!Core.isValidInterfaceName(iface)) return null;
+        ArrayList<String> out = core.customChrootCommand(
+                "macchanger -s " + Apt.shellQuote(iface));
         for (String line : out) {
             String match = Utils.matchString("Permanent MAC: (([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})", line, 1);
             if (match != null && !match.isEmpty()) return match;
@@ -341,6 +344,10 @@ public class MACChangerFragment extends Fragment {
             macLayout.setError(getString(R.string.mac_invalid_format));
             return;
         }
+        if (!Core.isValidInterfaceName(iface)) {
+            ifaceLayout.setError("Invalid interface name");
+            return;
+        }
         pendingChangedMac = mac;
         core.putString(KEY_PENDING, mac);
         core.putBoolean(KEY_BUSY, true);
@@ -357,7 +364,8 @@ public class MACChangerFragment extends Fragment {
 
     private void runChangemacScript(String iface, String mac) {
         new AdvancedProcess(activity, context,
-                "/data/data/com.zalexdev.stryker/files/changemac " + iface + " " + mac, false) {
+                "/data/data/com.zalexdev.stryker/files/changemac "
+                        + Apt.shellQuote(iface) + " " + Apt.shellQuote(mac), false) {
             @Override
             public void onFinished(ArrayList<String> outputList) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -384,13 +392,15 @@ public class MACChangerFragment extends Fragment {
 
     private void runMacchangerBinary(String iface, String mac) {
         new Thread(() -> {
-            core.customCommand("ip link set " + iface + " down", true);
-            new SimpleProcess(activity, "macchanger " + iface + " -m " + mac, true) {
+            core.customCommand("ip link set " + Apt.shellQuote(iface) + " down", true);
+            new SimpleProcess(activity, "macchanger " + Apt.shellQuote(iface)
+                    + " -m " + Apt.shellQuote(mac), true) {
                 @Override
                 public void onFinished(ArrayList<String> outputList) {
                     boolean ok = Core.contains(outputList, "New MAC:");
                     if (uiReady()) activity.runOnUiThread(() -> { if (uiReady()) finishApply(ok); });
-                    new Thread(() -> core.customCommand("ip link set " + iface + " up")).start();
+                    new Thread(() -> core.customCommand(
+                            "ip link set " + Apt.shellQuote(iface) + " up")).start();
                 }
             };
         }).start();

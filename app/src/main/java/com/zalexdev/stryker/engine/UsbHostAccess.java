@@ -218,7 +218,24 @@ final class UsbHostAccess {
         final LocalServerSocket server = new LocalServerSocket(name);
         Thread t = new Thread(() -> {
             try {
-                LocalSocket client = server.accept();
+                // Only our own helper process (same UID) may receive the USB
+                // descriptor. Any other local app that connects first is
+                // dropped and we keep waiting for the real helper.
+                LocalSocket client = null;
+                while (client == null) {
+                    LocalSocket candidate = server.accept();
+                    int peerUid = -1;
+                    try {
+                        peerUid = candidate.getPeerCredentials().getUid();
+                    } catch (Throwable ignored) {
+                    }
+                    if (peerUid == android.os.Process.myUid()) {
+                        client = candidate;
+                    } else {
+                        StrykerLog.w(TAG, "refusing USB descriptor to uid " + peerUid);
+                        try { candidate.close(); } catch (Throwable ignored) {}
+                    }
+                }
                 ParcelFileDescriptor pfd = null;
                 try {
                     pfd = ParcelFileDescriptor.fromFd(fd);

@@ -308,6 +308,12 @@ public class ArsenalDatabaseTab extends Fragment {
 
     private void runQuery() {
         String q = queryInput.getText() == null ? "" : queryInput.getText().toString().trim();
+        for (String term : q.split("\\s+")) {
+            if (term.startsWith("-")) {
+                queryLayout.setError("Search terms must not start with -");
+                return;
+            }
+        }
         if (q.isEmpty()) {
             queryLayout.setError(getString(R.string.arsenal_db_search_required));
             return;
@@ -323,7 +329,7 @@ public class ArsenalDatabaseTab extends Fragment {
 
         new Thread(() -> {
             ArrayList<String> out = core.customChrootCommand(
-                    "searchsploit " + escape(q) + " --json");
+                    "searchsploit " + quotedTerms(q) + " --json");
             if (cancelled.get()) return;
             List<Sploit> parsed = parseAll(out);
             runOnUi(() -> {
@@ -345,8 +351,15 @@ public class ArsenalDatabaseTab extends Fragment {
         if (imm != null) imm.hideSoftInputFromWindow(queryInput.getWindowToken(), 0);
     }
 
-    private static String escape(String q) {
-        return q.replace("'", "").replace("`", "").replace("$", "");
+    /** Each search term as one quoted shell argument. */
+    private static String quotedTerms(String q) {
+        StringBuilder sb = new StringBuilder();
+        for (String term : q.split("\\s+")) {
+            if (term.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(Apt.shellQuote(term));
+        }
+        return sb.toString();
     }
 
     public static String guestSploitPath(String sploitPath) {

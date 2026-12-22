@@ -17,6 +17,11 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 final class SetupThread extends Thread {
+  // Bounds against zip bombs in a user-picked backup / downloaded bootstrap.
+  private static final long MAX_EXTRACTED_BYTES = 4L * 1024 * 1024 * 1024;
+  private static final int MAX_ENTRIES = 200_000;
+  private static final int MAX_SYMLINKS = 10_000;
+
   private final SourceConnection sourceConnection;
   private final File prefixPath;
   private final AppCompatActivity activity;
@@ -43,7 +48,14 @@ final class SetupThread extends Thread {
         deleteFolder(stagingPrefixFile);
       }
 
-      int totalReadBytes = 0;
+      if (!stagingPrefixFile.mkdirs() && !stagingPrefixFile.isDirectory()) {
+        throw new RuntimeException("Failed to create staging directory");
+      }
+      final String stagingRoot = stagingPrefixFile.getCanonicalPath();
+
+      long totalReadBytes = 0;
+      long extractedBytes = 0;
+      int entryCount = 0;
       final byte[] buffer = new byte[8096];
       final List<Pair<String, String>> symlinks = new ArrayList<>(50);
 
@@ -54,9 +66,14 @@ final class SetupThread extends Thread {
         int totalBytes = sourceConnection.getSize();
 
         while ((zipEntry = zipInput.getNextEntry()) != null) {
-          totalReadBytes += zipEntry.getCompressedSize();
+          if (++entryCount > MAX_ENTRIES) {
+            throw new RuntimeException("Bootstrap archive has too many entries");
+          }
+          if (zipEntry.getCompressedSize() > 0) {
+            totalReadBytes += zipEntry.getCompressedSize();
+          }
 
-          final int totalReadBytesFinal = totalReadBytes;
+          final long totalReadBytesFinal = totalReadBytes;
           final int totalBytesFinal = totalBytes;
 
           activity.runOnUiThread(() -> {
@@ -77,20 +94,42 @@ final class SetupThread extends Thread {
               String[] parts = line.split("←");
               if (parts.length != 2)
                 throw new RuntimeException("Malformed symlink line: " + line);
+              if (symlinks.size() >= MAX_SYMLINKS)
+                throw new RuntimeException("Bootstrap archive has too many symlinks");
               String oldPath = parts[0];
-              String newPath = stagingPrefixPath + "/" + parts[1];
-              symlinks.add(Pair.create(oldPath, newPath));
+              // The link itself must land inside the staging prefix, and a
+              // relative target must resolve inside it too. Absolute targets
+              // (e.g. /data/data/.../files/bootroot) are rejected outright:
+              // a link escaping the prefix would let a later write through
+              // it overwrite files the app runs as root.
+              File linkFile = containedFile(stagingRoot, parts[1]);
+              if (linkFile.getCanonicalPath().equals(stagingRoot))
+                throw new RuntimeException("Refusing symlink over prefix root: " + line);
+              if (oldPath.isEmpty() || new File(oldPath).isAbsolute())
+                throw new RuntimeException("Refusing absolute symlink target: " + line);
+              File resolvedTarget = new File(linkFile.getParentFile(), oldPath);
+              if (!isContained(stagingRoot, resolvedTarget.getCanonicalPath()))
+                throw new RuntimeException("Refusing symlink escaping prefix: " + line);
+              symlinks.add(Pair.create(oldPath, linkFile.getAbsolutePath()));
             }
           } else {
             String zipEntryName = zipEntry.getName();
-            File targetFile = new File(stagingPrefixPath, zipEntryName);
+            // Zip-slip guard: ../bootroot (or an absolute path) must never
+            // write outside the staging prefix.
+            File targetFile = containedFile(stagingRoot, zipEntryName);
             if (zipEntry.isDirectory()) {
-              if (!targetFile.mkdirs())
+              if (!targetFile.isDirectory() && !targetFile.mkdirs())
                 throw new RuntimeException("Failed to create directory: " + targetFile.getAbsolutePath());
             } else {
+              File parent = targetFile.getParentFile();
+              if (parent != null && !parent.isDirectory() && !parent.mkdirs())
+                throw new RuntimeException("Failed to create directory: " + parent.getAbsolutePath());
               try (FileOutputStream outStream = new FileOutputStream(targetFile)) {
                 int readBytes;
                 while ((readBytes = zipInput.read(buffer)) != -1) {
+                  extractedBytes += readBytes;
+                  if (extractedBytes > MAX_EXTRACTED_BYTES)
+                    throw new RuntimeException("Bootstrap archive expands past the size limit");
                   outStream.write(buffer, 0, readBytes);
                 }
               }
@@ -108,6 +147,8 @@ final class SetupThread extends Thread {
         throw new RuntimeException("No SYMLINKS.txt encountered");
       for (Pair<String, String> symlink : symlinks) {
         NLog.INSTANCE.e("Setup", "Linking " + symlink.first + " to " + symlink.second);
+        File parent = new File(symlink.second).getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
         Os.symlink(symlink.first, symlink.second);
       }
 
@@ -132,6 +173,23 @@ final class SetupThread extends Thread {
         }
       });
     }
+  }
+
+  private static boolean isContained(String root, String canonicalPath) {
+    return canonicalPath.equals(root)
+      || canonicalPath.startsWith(root + File.separator);
+  }
+
+  /** Resolves name under root, refusing absolute paths and .. escapes. */
+  private static File containedFile(String root, String name) throws IOException {
+    if (name == null || name.isEmpty() || new File(name).isAbsolute()) {
+      throw new RuntimeException("Refusing archive entry outside prefix: " + name);
+    }
+    File target = new File(root, name);
+    if (!isContained(root, target.getCanonicalPath())) {
+      throw new RuntimeException("Refusing archive entry outside prefix: " + name);
+    }
+    return target;
   }
 
   private static void deleteFolder(File fileOrDirectory) throws IOException {

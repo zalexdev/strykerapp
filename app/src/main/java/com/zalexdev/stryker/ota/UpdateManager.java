@@ -93,7 +93,9 @@ public final class UpdateManager {
         NotificationCenter.ensureChannel(appContext);
         Toast.makeText(appContext, R.string.ota_downloading, Toast.LENGTH_SHORT).show();
         new Thread(() -> {
-            File apk = new File(appContext.getFilesDir(), APK_NAME);
+            File updatesDir = new File(appContext.getFilesDir(), "updates");
+            updatesDir.mkdirs();
+            File apk = new File(updatesDir, APK_NAME);
             NotificationManager nm =
                     (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
             NotificationCompat.Builder builder = new NotificationCompat.Builder(appContext, NotificationCenter.CHANNEL_ID)

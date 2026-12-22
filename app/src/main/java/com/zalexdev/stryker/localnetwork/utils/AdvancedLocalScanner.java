@@ -142,6 +142,7 @@ public abstract class AdvancedLocalScanner {
                                         int index = devices.indexOf(newDevice);
                                         String bannerArg = core.isBannerScanEnabled() ? " --script=banner" : "";
                                         new Thread(() -> {
+                                          try {
                                             ArrayList<String> output = core.customChrootCommand("nmap " + newDevice.getIp() + " -n -Pn -O -F --max-os-tries=3" + bannerArg);
                                             logger.writeLine("Finished scanning device: " + newDevice.getIp(), 1);
                                             Device temp = scanLocalDevice(output, newDevice.getIp());
@@ -163,8 +164,10 @@ public abstract class AdvancedLocalScanner {
                                                 e.printStackTrace();
                                             }
                                             activity.runOnUiThread(() -> onDeviceChanged(temp, index));
-                                            finished.getAndIncrement();
                                             onEvent(String.valueOf(index));
+                                          } finally {
+                                            finished.getAndIncrement();
+                                          }
                                         }).start();
                                     } else {
                                         finished.getAndIncrement();
@@ -181,6 +184,7 @@ public abstract class AdvancedLocalScanner {
                                     if (isNewDevice(newDevice)) {
                                         int index = devices.indexOf(newDevice);
                                         pool.submit(() -> {
+                                          try {
                                             ArrayList<String> output = core.customChrootCommand("nmap " + newDevice.getIp() + " -n -Pn -O -F --max-os-tries=3" + bulkBannerArg);
                                             logger.writeLine("Finished scanning device: " + newDevice.getIp(), 1);
                                             Device temp = scanLocalDevice(output, newDevice.getIp());
@@ -202,8 +206,10 @@ public abstract class AdvancedLocalScanner {
                                             }
                                             temp.setShim(false);
                                             activity.runOnUiThread(() -> onDeviceChanged(temp, index));
-                                            finished.getAndIncrement();
                                             onEvent(String.valueOf(index));
+                                          } finally {
+                                            finished.getAndIncrement();
+                                          }
                                         });
                                     } else {
                                         finished.getAndIncrement();
@@ -212,11 +218,14 @@ public abstract class AdvancedLocalScanner {
                                 pool.shutdown();
                             }
                             new Thread(() -> {
-                                while (finished.get() != devices.size()) {
+                                long deadline = System.currentTimeMillis() + 15 * 60_000L;
+                                while (finished.get() < devices.size()
+                                        && System.currentTimeMillis() < deadline) {
                                     try {
                                         Thread.sleep(300);
                                     } catch (InterruptedException e) {
-                                        e.printStackTrace();
+                                        Thread.currentThread().interrupt();
+                                        break;
                                     }
                                 }
                                 devicesOld = devices;
@@ -421,7 +430,7 @@ public abstract class AdvancedLocalScanner {
                 }
                 sb.append(banner2).append("\n");
                 sb.append(banner3).append("\n");
-                ports.get(ports.size() - 1).setBanner(banner);
+                if (!ports.isEmpty()) ports.get(ports.size() - 1).setBanner(banner);
             } else if (temp.contains("MAC Address")) {
                 Matcher mac = Pattern.compile("((\\w{2}:){5}\\w{2})").matcher(temp);
                 if (mac.find()) {

@@ -37,6 +37,7 @@ import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.textfield.TextInputEditText;
 import com.zalexdev.stryker.MainActivity;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.R;
 import com.zalexdev.stryker.custom.WiFINetwork;
 import com.zalexdev.stryker.utils.AdvancedProcess;
@@ -171,7 +172,7 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
         if (newest != null) return newest.getName();
         if (core.isRootless()) return null;
         for (String line : core.customMegaCommand(
-                "ls -1t '" + hsDir + "'/handshake-*.cap 2>/dev/null | head -n 1")) {
+                "ls -1t " + Apt.shellQuote(hsDir) + "/handshake-*.cap 2>/dev/null | head -n 1")) {
             if (line == null) continue;
             String t = line.trim();
             if (t.startsWith("/") && t.endsWith(".cap")) {
@@ -202,9 +203,11 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
         }
         if (core.isRootless()) return null;
 
-        core.customMegaCommand("mkdir -p '" + captureDir + "'; "
-                + "src=$(ls -1t '" + hsDir + "'/handshake-*.cap 2>/dev/null | head -n 1); "
-                + "if [ -n \"$src\" ]; then mv -f \"$src\" '" + dest + "'; fi");
+        core.customMegaCommand("mkdir -p " + Apt.shellQuote(captureDir) + "; "
+                + "src=$(ls -1t " + Apt.shellQuote(hsDir)
+                + "/handshake-*.cap 2>/dev/null | head -n 1); "
+                + "if [ -n \"$src\" ]; then mv -f -- \"$src\" "
+                + Apt.shellQuote(dest) + "; fi");
         return new java.io.File(dest).isFile() ? dest : null;
     }
 
@@ -392,6 +395,13 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
                 d.setNeutralButton("Copy psk", (dialog1, which) -> {
                     ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
                     ClipData clip = ClipData.newPlainText("password", network.getPsk());
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        android.os.PersistableBundle extras =
+                                new android.os.PersistableBundle();
+                        extras.putBoolean(
+                                android.content.ClipDescription.EXTRA_IS_SENSITIVE, true);
+                        clip.getDescription().setExtras(extras);
+                    }
                     clipboard.setPrimaryClip(clip);
                     Toast.makeText(context, "Password copied to clipboard", Toast.LENGTH_SHORT).show();
                     dialog1.dismiss();
@@ -557,8 +567,9 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
         if (type == 1){
             final int[] scanCount = {0};
             monitor.stage(AttackStage.RADIO, AttackStage.State.ACTIVE, "Taking the radio off Android");
-            String cmd = "python3 -u /CORE/PixieWps/pixie.py -i " + core.getWPSInterface()
-                    + core.wpsIfaceDownFlag() + " -K -F -b " + network.getMac();
+            String cmd = "python3 -u /CORE/PixieWps/pixie.py -i "
+                    + Apt.shellQuote(core.getWPSInterface())
+                    + core.wpsIfaceDownFlag() + " -K -F -b " + Apt.shellQuote(network.getMac());
             new Thread(core::wpsDisableWifiIfEnabled, "wps-radio-off").start();
             pixie = new AdvancedProcess(activity, context, cmd, true) {
                 @Override
@@ -754,8 +765,9 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
                         sendEvent("Starting airodump-ng...");
                         monitor.stage(AttackStage.CAPTURE, AttackStage.State.ACTIVE);
                         String guestShare = core.guestShare();
-                        core.customChrootCommand("mkdir -p " + guestShare + "/hs " + guestShare + "/captured; "
-                                + "rm -f " + guestShare + "/hs/handshake*");
+                        core.customChrootCommand("mkdir -p " + Apt.shellQuote(guestShare + "/hs")
+                                + " " + Apt.shellQuote(guestShare + "/captured") + "; "
+                                + "rm -f " + Apt.shellQuote(guestShare + "/hs") + "/handshake*");
                         final String capIface = core.getHSInterface();
                         if (canceled) return;
                         final int[] lockedChannel = {network.getChannel()};
@@ -1018,9 +1030,11 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
 
         }
         else if (type == 4){
-            String cmd = "python3 -u /CORE/PixieWps/pixie.py -i " + core.getWPSInterface() + " -B -b " + network.getMac();
+            String cmd = "python3 -u /CORE/PixieWps/pixie.py -i "
+                    + Apt.shellQuote(core.getWPSInterface()) + " -B -b "
+                    + Apt.shellQuote(network.getMac());
             String resume = core.getString(network.getMac()+"_pin");
-            if (resume.length() > 0){
+            if (resume.matches("[0-9]{8}")){
                 cmd = cmd + " -p " + resume;
                 monitor.note("Restoring progress: " + resume);
                 monitor.metric(AttackMetric.PIN, resume);
@@ -1064,8 +1078,9 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
             monitor.note(context.getResources().getString(R.string.wifi_null_pin_running));
             monitor.stage(AttackStage.RADIO, AttackStage.State.ACTIVE, "Taking the radio off Android");
             new Thread(core::wpsDisableWifiIfEnabled, "wps-radio-off").start();
-            String cmd = "python3 -u /CORE/PixieWps/pixie.py -i " + core.getWPSInterface()
-                    + core.wpsIfaceDownFlag() + " -N -b " + network.getMac();
+            String cmd = "python3 -u /CORE/PixieWps/pixie.py -i "
+                    + Apt.shellQuote(core.getWPSInterface())
+                    + core.wpsIfaceDownFlag() + " -N -b " + Apt.shellQuote(network.getMac());
             oneshot = new AdvancedProcess(activity, context, cmd, true) {
                 @Override
                 public void onFinished(ArrayList<String> outputList) {
@@ -1117,14 +1132,16 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
             dismiss.setOnClickListener(view12 -> valuedialog.dismiss());
                 title.setText(R.string.enter_pin);
                 ok.setOnClickListener(view -> {
-                        pin[0] = Objects.requireNonNull(valueedit.getText()).toString();
-                      if (pin[0].length() == 8){
+                        pin[0] = Objects.requireNonNull(valueedit.getText()).toString().trim();
+                      if (pin[0].matches("[0-9]{8}")){
                         valuedialog.dismiss();
                         monitor.metric(AttackMetric.PIN, pin[0]);
                         monitor.stage(AttackStage.RADIO, AttackStage.State.ACTIVE);
 
                           core.wpsDisableWifiIfEnabled();
-                          String cmd = "python3 -u /CORE/PixieWps/pixie.py -i " + core.getWPSInterface() + core.wpsIfaceDownFlag() + " -p "+ pin[0] +" -b " + network.getMac();
+                          String cmd = "python3 -u /CORE/PixieWps/pixie.py -i "
+                                  + Apt.shellQuote(core.getWPSInterface()) + core.wpsIfaceDownFlag()
+                                  + " -p " + pin[0] + " -b " + Apt.shellQuote(network.getMac());
                           oneshot = new AdvancedProcess(activity, context, cmd, true) {
                               @Override
                               public void onFinished(ArrayList<String> outputList) {
@@ -1173,7 +1190,7 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
             Context app = context;
             String pinGenCmd = "python3 -c \"import sys; sys.path.insert(0,'/CORE/PixieWps'); "
                     + "from pixie import WPSpin; [print(p) for p in WPSpin().getList(sys.argv[1])]\" "
-                    + network.getMac();
+                    + Apt.shellQuote(network.getMac());
             final Wordlist[] pinSource = { null };
             final Runnable runPinAttack = () -> new Thread(() -> {
                 final ArrayList<String> outputList = pinSource[0] != null
@@ -1309,7 +1326,10 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
                                     monitor.metric(AttackMetric.PROGRESS, "1 / 1");
                                     monitor.note("Trying pin " + pins.get(i-1));
 
-                                    String cmd = "python3 -u /CORE/PixieWps/pixie.py -i " + core.getWPSInterface() + core.wpsIfaceDownFlag() + " -p "+ pins.get(i-1) +" -b " + network.getMac();
+                                    String cmd = "python3 -u /CORE/PixieWps/pixie.py -i "
+                                            + Apt.shellQuote(core.getWPSInterface())
+                                            + core.wpsIfaceDownFlag() + " -p " + pins.get(i-1)
+                                            + " -b " + Apt.shellQuote(network.getMac());
                                     oneshot = new AdvancedProcess(activity, context, cmd, true) {
                                         @Override
                                         public void onFinished(ArrayList<String> outputList) {
@@ -1405,13 +1425,15 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
                                           String capIface, String guestShare, int channel,
                                           boolean[] airoRunning, boolean[] hsStatus,
                                           boolean[] pmkidStatus, Say say) {
-        String cmd = "airodump-ng " + capIface + " -w " + guestShare
-                + "/hs/handshake --ignore-negative-one --output-format pcap -c "
-                + channel + " --bssid " + network.getMac() + " --update 3";
+        String cmd = "airodump-ng " + Apt.shellQuote(capIface) + " -w "
+                + Apt.shellQuote(guestShare + "/hs/handshake")
+                + " --ignore-negative-one --output-format pcap -c "
+                + channel + " --bssid " + Apt.shellQuote(network.getMac()) + " --update 3";
         if (network.getIs5hhz() && channel <= 0) {
-            cmd = "airodump-ng " + capIface + " -w " + guestShare
-                    + "/hs/handshake --ignore-negative-one --output-format pcap --bssid "
-                    + network.getMac() + " --band a --update 3";
+            cmd = "airodump-ng " + Apt.shellQuote(capIface) + " -w "
+                    + Apt.shellQuote(guestShare + "/hs/handshake")
+                    + " --ignore-negative-one --output-format pcap --bssid "
+                    + Apt.shellQuote(network.getMac()) + " --band a --update 3";
         }
         core.getLogger().writeLine("Starting airodump-ng... " + cmd, 1);
         AdvancedProcess p = new AdvancedProcess(activity, context, cmd, true) {
@@ -1517,14 +1539,15 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
         String sb = "__SB=$(command -v stdbuf 2>/dev/null); ";
         String run = "$__SB ${__SB:+-oL -eL} aireplay-ng --ignore-negative-one -0 ";
         if (clients == null || clients.isEmpty()) {
-            return sb + run + "0 -a " + bssid + " " + iface;
+            return sb + run + "0 -a " + Apt.shellQuote(bssid) + " " + Apt.shellQuote(iface);
         }
         int n = Math.min(clients.size(), DEAUTH_MAX_CLIENTS);
         long each = Math.max(1L, DEAUTH_BURST_MS / 1000L / n);
         StringBuilder out = new StringBuilder(sb).append("for __c in");
-        for (int i = 0; i < n; i++) out.append(' ').append(clients.get(i));
-        out.append("; do ").append(run).append(each).append(" -a ").append(bssid)
-                .append(" -c $__c ").append(iface).append("; done");
+        for (int i = 0; i < n; i++) out.append(' ').append(Apt.shellQuote(clients.get(i)));
+        out.append("; do ").append(run).append(each).append(" -a ")
+                .append(Apt.shellQuote(bssid))
+                .append(" -c \"$__c\" ").append(Apt.shellQuote(iface)).append("; done");
         return out.toString();
     }
 
@@ -1542,7 +1565,8 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
         final boolean[] done = { false };
 
         deauther = new AdvancedProcess(activity, context,
-                "aireplay-ng --ignore-negative-one -0 0 -a " + network.getMac() + " " + iface, true) {
+                "aireplay-ng --ignore-negative-one -0 0 -a " + Apt.shellQuote(network.getMac())
+                        + " " + Apt.shellQuote(iface), true) {
             @Override
             public void onFinished(ArrayList<String> outputList) {
                 if (canceled.get() || done[0]) return;
@@ -1555,7 +1579,8 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
                     monitor.note("Nothing was sent on channel " + channel
                             + " — retuning to " + apChannel[0]);
                     new Thread(() -> {
-                        core.customChrootCommand("iw dev " + iface + " set channel " + apChannel[0]);
+                        core.customChrootCommand("iw dev " + Apt.shellQuote(iface)
+                                + " set channel " + apChannel[0]);
                         deauthAttempt(monitor, network, iface, apChannel[0], canceled, attempt + 1);
                     }, "deauth-retry").start();
                     return;
@@ -1653,21 +1678,21 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
             if (core.isRootless()) {
                 String wpsIface = core.getWPSInterface();
                 if (wpsIface != null && wpsIface.length() > 0) {
-                    core.customChrootCommand("ifconfig " + wpsIface + " up", true);
+                    core.customChrootCommand("ifconfig " + Apt.shellQuote(wpsIface) + " up", true);
                 }
                 String hsIface = core.getHSInterface();
                 if (hsIface != null && hsIface.length() > 0 && !hsIface.equals(wpsIface)) {
-                    core.customChrootCommand("ifconfig " + hsIface + " up", true);
+                    core.customChrootCommand("ifconfig " + Apt.shellQuote(hsIface) + " up", true);
                 }
                 return;
             }
             String wpsIface = core.getWPSInterface();
             if (wpsIface != null && wpsIface.length() > 0) {
-                core.customCommand("ifconfig " + wpsIface + " up", true);
+                core.customCommand("ifconfig " + Apt.shellQuote(wpsIface) + " up", true);
             }
             String hsIface = core.getHSInterface();
             if (hsIface != null && hsIface.length() > 0 && !hsIface.equals(wpsIface)) {
-                core.customCommand("ifconfig " + hsIface + " up", true);
+                core.customCommand("ifconfig " + Apt.shellQuote(hsIface) + " up", true);
             }
             if (core.isPixieIfaceDown()) {
                 core.customCommand("svc wifi enable", true);
@@ -1675,20 +1700,28 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
         }).start();
     }
 
-    public WiFINetwork issuccess(ArrayList<String> out) {
-        String pin;
-        String pass;
+    // Value after the marker, with at most one surrounding quote pair
+    // stripped: apostrophes inside a PSK are part of the password.
+    private static String credentialValue(String line, String marker) {
+        int at = line.indexOf(marker);
+        if (at < 0) return "";
+        String v = line.substring(at + marker.length());
+        if (v.startsWith(" ")) v = v.substring(1);
+        if (v.length() >= 2 && v.startsWith("'") && v.endsWith("'")) {
+            v = v.substring(1, v.length() - 1);
+        }
+        return v;
+    }
 
+    public WiFINetwork issuccess(ArrayList<String> out) {
         WiFINetwork back = new WiFINetwork();
         for (int i = 0; i < out.size(); i++) {
             String s = out.get(i);
             if (s.contains("[+] WPS PIN:")) {
-                pin = s.replace("[+] WPS PIN: ", "").replaceAll("'", "");
-                back.setPin(pin);
+                back.setPin(credentialValue(s, "[+] WPS PIN:"));
                 back.setOK(true);
             } else if (s.contains("[+] WPA PSK:")) {
-                pass = s.replace("[+] WPA PSK: ", "").replaceAll("'", "");
-                back.setPsk(pass);
+                back.setPsk(credentialValue(s, "[+] WPA PSK:"));
                 back.setOK(true);
             }
         }
@@ -1798,24 +1831,19 @@ public class WiFIAdapter extends RecyclerView.Adapter<WiFIAdapter.ViewHolder> {
         return position;
     }
     public WiFINetwork pixie(ArrayList<String> out) {
-        String pin;
-        String pass;
-
         WiFINetwork back = new WiFINetwork();
         for (int i = 0; i < out.size(); i++) {
             String s = out.get(i);
             if (s.contains("[+] WPS pin:")) {
-                pin = s.replace("[+] WPS pin: ", "").replaceAll("'", "");
-                back.setPin(pin);
+                back.setPin(credentialValue(s, "[+] WPS pin:"));
                 back.setOK(true);
-            }if (s.contains("[+] WPS PIN:")) {
-                pin = s.replace("[+] WPS PIN: ", "").replaceAll("'", "");
-                back.setPin(pin);
+            }
+            if (s.contains("[+] WPS PIN:")) {
+                back.setPin(credentialValue(s, "[+] WPS PIN:"));
                 back.setOK(true);
             }
             if (s.contains("[+] WPA PSK:")) {
-                pass = s.replace("[+] WPA PSK: ", "").replaceAll("'", "");
-                back.setPsk(pass);
+                back.setPsk(credentialValue(s, "[+] WPA PSK:"));
                 back.setOK(true);
             }
         }

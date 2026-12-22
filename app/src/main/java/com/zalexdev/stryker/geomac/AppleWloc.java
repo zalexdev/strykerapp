@@ -109,7 +109,6 @@ public final class AppleWloc {
         int start = indexOf(data, MARKER);
         if (start < 0) return null;
         int[] pos = {start + 8};
-        double[] first = null;
         while (pos[0] < data.length) {
             long tag = readVarint(data, pos);
             if (tag < 0) break;
@@ -126,14 +125,15 @@ public final class AppleWloc {
                 if (e.lat == UNKNOWN || e.lon == UNKNOWN) continue;
                 double[] coords = {e.lat * SCALE, e.lon * SCALE};
                 if (wanted.equalsIgnoreCase(e.mac)) return coords;
-                if (first == null) first = coords;
+                // Neighbouring APs in the response are not the wanted
+                // BSSID; returning the first one's coords is a wrong fix.
             } else if (wire == 0) {
                 if (readVarint(data, pos) < 0) break;
             } else {
                 break;
             }
         }
-        return first;
+        return null;
     }
 
     private static final class Entry {

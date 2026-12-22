@@ -3,6 +3,7 @@ package com.zalexdev.stryker.utils;
 import android.app.Activity;
 import android.content.Context;
 
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.engine.GuestExec;
 import com.zalexdev.stryker.logger.LogTool;
 import com.zalexdev.stryker.logger.Logger;
@@ -121,7 +122,7 @@ public abstract class SimpleProcess {
         if (rootless) return this;
         try {
             if (chroot) {
-                input.write((Core.EXECUTE + " '" + command + "'\nexit\n").getBytes());
+                input.write((Core.EXECUTE + " " + Apt.shellQuote(command) + "\nexit\n").getBytes());
             } else {
                 input.write((command + "\nexit\n").getBytes());
             }

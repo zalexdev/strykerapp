@@ -32,6 +32,7 @@ import com.google.android.material.progressindicator.LinearProgressIndicator;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 import com.zalexdev.stryker.R;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.nmap.utils.ScanTarget;
 import com.zalexdev.stryker.utils.Core;
 
@@ -372,7 +373,11 @@ public class NmapScanner extends Fragment {
 
     private void startScan() {
         String target = search.getText() == null ? "" : search.getText().toString().trim();
-        if (target.isEmpty()) {
+        boolean badTarget = target.isEmpty();
+        for (String token : target.split("\\s+")) {
+            if (token.startsWith("-")) badTarget = true;
+        }
+        if (badTarget) {
             searchLayout.setError(getString(R.string.nmap_target_invalid));
             return;
         }
@@ -459,7 +464,9 @@ public class NmapScanner extends Fragment {
             if (chipVerbose.isChecked()) cmd.append("-v ");
             if ("full".equals(activeProfile)) cmd.append("-p- ");
         }
-        cmd.append(target);
+        for (String token : target.split("\\s+")) {
+            if (!token.isEmpty()) cmd.append(Apt.shellQuote(token)).append(' ');
+        }
         return cmd.toString();
     }
 
