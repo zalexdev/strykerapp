@@ -372,7 +372,7 @@ final class UmlUsb implements GuestUsb {
         try {
             while (System.currentTimeMillis() < deadline) {
                 if (!s.reader.ready()) {
-                    if (!proc.isAlive()) {
+                    if (!ProcessCompat.isAlive(proc)) {
                         s.problem = lastProblem.isEmpty()
                                 ? "it exited straight away" : lastProblem;
                         return s;

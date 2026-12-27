@@ -25,6 +25,7 @@ public final class RootlessEngine implements GuestEngine {
     private static final int BOOT_HARD_LIMIT_MS = 420_000;
 
     private static final int BOOT_PING_TIMEOUT_MS = 30_000;
+    private static final long HOST_KEY_GRACE_MS = 20_000;
     private static final int READY_PING_TIMEOUT_MS = 3_000;
     private static final int RECHECK_PING_TIMEOUT_MS = 5_000;
     private static final String PROMPT_MARK = "__STRYKER_ID__";
@@ -235,6 +236,9 @@ public final class RootlessEngine implements GuestEngine {
             if (stopRequested) return "stopped";
             reapStrayVms();
             clearStaleSockets();
+            // A retry that still sees the last boot's console takes its login prompt for this one's.
+            deleteQuietly(RootlessPaths.serialLog(app));
+            deleteQuietly(RootlessPaths.bootLog(app));
             ensureExecutable();
             try {
                 hostSshPort = GuestPort.claim(RootlessPaths.HOST_SSH_PORT, "the guest's SSH");
@@ -270,6 +274,13 @@ public final class RootlessEngine implements GuestEngine {
                     return describeExit(proc);
                 }
                 if (watch.worthLoggingIn()) {
+                    // stryker-guest-init publishes the key before sshd starts, so by now it failed to.
+                    if (watch.sshAnsweringMs() >= HOST_KEY_GRACE_MS && GuestSsh.pinHostKeyFromWire()) {
+                        String msg = "The guest did not write its host key into the share — "
+                                + "taking it from the SSH handshake instead";
+                        note(listener, msg);
+                        GuestExec.logToStore(msg);
+                    }
                     boolean pong = GuestExec.ping(BOOT_PING_TIMEOUT_MS);
                     watch.afterLoginAttempt(pong);
                     if (pong && guestShellReady()) {
@@ -295,7 +306,7 @@ public final class RootlessEngine implements GuestEngine {
             java.util.List<String> tail = tailLog(200);
             int stage = VmBootStage.detect(tail);
             return "Boot timed out after " + watch.elapsedSeconds() + "s — "
-                    + watch.reason(BootDiagnosis.reason(tail, stage));
+                    + watch.reason(BootDiagnosis.reason(tail, stage)) + shareTrouble();
         } catch (java.io.IOException e) {
             StrykerLog.e(TAG, "start failed", e);
             String msg = e.getMessage() == null ? "" : e.getMessage();
@@ -306,6 +317,35 @@ public final class RootlessEngine implements GuestEngine {
         } catch (Exception e) {
             StrykerLog.e(TAG, "start failed", e);
             return e.getMessage() == null ? e.toString() : e.getMessage();
+        }
+    }
+
+    private String shareTrouble() {
+        for (String l : tailLog(1000)) {
+            if (l != null && l.contains("no authorized_keys in the share")) {
+                return "; the guest found no authorized_keys in " + guestSharePath()
+                        + ", so the share is not mounted or not readable from inside";
+            }
+        }
+        return "";
+    }
+
+    private static final String SHARE_PROBE = "__STRYKER_SHARE__";
+
+    private void checkShareWritable() {
+        if (!shareActive) return;
+        String dir = guestSharePath();
+        for (String l : GuestExec.run("d=" + dir + "; "
+                + "if ! mountpoint -q $d; then echo '" + SHARE_PROBE + "it is not mounted'; "
+                + "elif e=$( { echo ok > $d/.write-test; } 2>&1 ); then "
+                + "rm -f $d/.write-test; echo '" + SHARE_PROBE + "ok'; "
+                + "else echo \"" + SHARE_PROBE + "$e\"; fi")) {
+            if (l == null || !l.contains(SHARE_PROBE)) continue;
+            String said = l.substring(l.indexOf(SHARE_PROBE) + SHARE_PROBE.length()).trim();
+            if (said.equals("ok")) return;
+            GuestExec.logToStore("the guest cannot write to " + dir + " (" + said + ") — handshakes "
+                    + "and reports saved there will not reach the app");
+            return;
         }
     }
 
@@ -1078,6 +1118,7 @@ public final class RootlessEngine implements GuestEngine {
         connectControl();
         qemuExecutor.submit(() -> {
             try {
+                checkShareWritable();
                 maybeResizeFilesystem();
                 reclaimFreedSpace();
                 ensureKernelModules();
@@ -1210,6 +1251,7 @@ public final class RootlessEngine implements GuestEngine {
         if (shareActive && shareInUse != null) {
             try {
                 GuestSsh.configure(app, shareInUse, hostSshPort);
+                GuestSsh.forgetPublishedHostKeys();
                 GuestSsh.publishPublicKey();
             } catch (Exception e) {
                 GuestExec.logToStore("could not place the app's ssh key in the share ("

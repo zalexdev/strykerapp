@@ -4,6 +4,7 @@ import android.content.Context;
 
 import com.jcraft.jsch.ChannelExec;
 import com.jcraft.jsch.ChannelShell;
+import com.jcraft.jsch.HostKey;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.JSchException;
 import com.jcraft.jsch.KeyPair;
@@ -41,6 +42,9 @@ public final class GuestSsh {
     private static final String PONG = "__STRYKER_PONG__";
 
     private static final Map<Integer, Integer> wantedForwards = new ConcurrentHashMap<>();
+
+    private static volatile boolean pinFromWire;
+    private static volatile byte[] wireHostKey;
 
     private static volatile long lastLoss;
 
@@ -81,6 +85,8 @@ public final class GuestSsh {
         port = sshPort > 0 ? sshPort : RootlessPaths.HOST_SSH_PORT;
         wantedForwards.clear();
         lastPingFailure = null;
+        pinFromWire = false;
+        wireHostKey = null;
         disconnect();
     }
 
@@ -151,6 +157,30 @@ public final class GuestSsh {
         }
     }
 
+    /** Leftovers of an earlier boot, or of another disk image, would be trusted over the real key. */
+    static void forgetPublishedHostKeys() {
+        File share = shareDir;
+        if (share == null) return;
+        File dir = new File(share, SHARE_SSH_DIR);
+        for (String name : new String[]{SHARE_HOST_KEYS, SHARE_READY}) {
+            File f = new File(dir, name);
+            if (f.exists() && !f.delete()) StrykerLog.w(TAG, "could not remove the old " + name);
+        }
+    }
+
+    /**
+     * For a guest that answers but cannot write host_keys.pub into the share: take the key from
+     * the first handshake and hold every later connection of this boot to it. Only call this while
+     * our own VM process holds the forwarded port, so nothing else can be answering on it.
+     *
+     * @return true when this changed anything, false when a key is already known
+     */
+    static boolean pinHostKeyFromWire() {
+        if (pinFromWire || knownHosts() != null) return false;
+        pinFromWire = true;
+        return true;
+    }
+
     public static boolean guestReported() {
         File share = shareDir;
         if (share == null) return false;
@@ -159,6 +189,15 @@ public final class GuestSsh {
     }
 
     private static byte[] knownHosts() {
+        byte[] published = publishedHostKeys();
+        return published != null ? published : wireHostKey;
+    }
+
+    private static String knownHostsLine(String key) {
+        return "[" + RootlessPaths.HOST_LOOPBACK + "]:" + port + " " + key + "\n";
+    }
+
+    private static byte[] publishedHostKeys() {
         File share = shareDir;
         if (share == null) return null;
         File pub = new File(new File(share, SHARE_SSH_DIR), SHARE_HOST_KEYS);
@@ -169,8 +208,7 @@ public final class GuestSsh {
             for (String line : text.split("\n")) {
                 line = line.trim();
                 if (line.isEmpty() || line.startsWith("#")) continue;
-                sb.append('[').append(RootlessPaths.HOST_LOOPBACK).append("]:").append(port)
-                  .append(' ').append(line).append('\n');
+                sb.append(knownHostsLine(line));
             }
             return sb.length() == 0 ? null : sb.toString().getBytes(StandardCharsets.UTF_8);
         } catch (IOException e) {
@@ -205,7 +243,8 @@ public final class GuestSsh {
 
     private static Session connectOnce() throws JSchException, IOException {
         byte[] hosts = knownHosts();
-        if (hosts == null) {
+        boolean firstContact = hosts == null && pinFromWire;
+        if (hosts == null && !firstContact) {
             throw new JSchException("the guest has not published its host key yet"
                     + " -- it writes " + SHARE_SSH_DIR + "/" + SHARE_HOST_KEYS
                     + " into the share once stryker-guest-init has run");
@@ -213,14 +252,20 @@ public final class GuestSsh {
 
         JSch jsch = new JSch();
         jsch.addIdentity(privateKey().getAbsolutePath());
-        jsch.setKnownHosts(new ByteArrayInputStream(hosts));
+        if (hosts != null) jsch.setKnownHosts(new ByteArrayInputStream(hosts));
 
         Session s = jsch.getSession(USER, RootlessPaths.HOST_LOOPBACK, port);
-        s.setConfig("StrictHostKeyChecking", "yes");
+        s.setConfig("StrictHostKeyChecking", firstContact ? "no" : "yes");
         s.setConfig("PreferredAuthentications", "publickey");
         s.setServerAliveInterval(15_000);
         s.setServerAliveCountMax(4);
         s.connect(CONNECT_TIMEOUT_MS);
+        if (firstContact) {
+            HostKey k = s.getHostKey();
+            wireHostKey = knownHostsLine(k.getType() + " " + k.getKey())
+                    .getBytes(StandardCharsets.UTF_8);
+            StrykerLog.i(TAG, "pinned the guest's " + k.getType() + " host key from the handshake");
+        }
         session = s;
         StrykerLog.i(TAG, "connected to the guest over ssh on port " + port);
         reapplyForwards(s);

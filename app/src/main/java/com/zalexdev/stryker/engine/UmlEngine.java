@@ -440,7 +440,7 @@ public final class UmlEngine implements GuestEngine {
     @Override
     public boolean isRunning() {
         Process p = process;
-        return p != null && p.isAlive();
+        return p != null && ProcessCompat.isAlive(p);
     }
 
     @Override
@@ -797,14 +797,14 @@ public final class UmlEngine implements GuestEngine {
             GuestExec.run("nohup poweroff >/dev/null 2>&1 &");
         } catch (Throwable ignored) {
         }
-        for (int i = 0; i < 30 && p.isAlive(); i++) {
+        for (int i = 0; i < 30 && ProcessCompat.isAlive(p); i++) {
             try { Thread.sleep(200); } catch (InterruptedException e) { break; }
         }
-        if (p.isAlive()) p.destroy();
-        for (int i = 0; i < 10 && p.isAlive(); i++) {
+        if (ProcessCompat.isAlive(p)) p.destroy();
+        for (int i = 0; i < 10 && ProcessCompat.isAlive(p); i++) {
             try { Thread.sleep(200); } catch (InterruptedException e) { break; }
         }
-        if (p.isAlive()) p.destroyForcibly();
+        if (ProcessCompat.isAlive(p)) ProcessCompat.destroyForcibly(p);
         reapStrayGuests(4000);
         Thread t = consolePump;
         if (t != null) t.interrupt();
@@ -813,7 +813,7 @@ public final class UmlEngine implements GuestEngine {
 
     public Integer exitCode() {
         Process p = process;
-        if (p == null || p.isAlive()) return null;
+        if (p == null || ProcessCompat.isAlive(p)) return null;
         return p.exitValue();
     }
 }

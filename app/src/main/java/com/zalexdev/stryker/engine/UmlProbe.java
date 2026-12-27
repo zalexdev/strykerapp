@@ -102,13 +102,13 @@ public final class UmlProbe {
             long deadline = System.currentTimeMillis() + timeoutMs;
             while (System.currentTimeMillis() < deadline) {
                 if (scan.decided()) break;
-                if (!p.isAlive()) {
+                if (!ProcessCompat.isAlive(p)) {
                     sleep(250);
                     break;
                 }
                 sleep(100);
             }
-            return scan.verdict(p.isAlive() ? null : exitCode(p));
+            return scan.verdict(ProcessCompat.isAlive(p) ? null : exitCode(p));
         } catch (Throwable t) {
             StrykerLog.w(TAG, "uml probe failed to start", t);
             return new Result(Verdict.BLOCKED,
@@ -240,8 +240,8 @@ public final class UmlProbe {
         if (p == null) return;
         try {
             p.destroy();
-            for (int i = 0; i < 10 && p.isAlive(); i++) sleep(100);
-            if (p.isAlive()) p.destroyForcibly();
+            for (int i = 0; i < 10 && ProcessCompat.isAlive(p); i++) sleep(100);
+            if (ProcessCompat.isAlive(p)) ProcessCompat.destroyForcibly(p);
         } catch (Throwable ignored) {
         }
     }

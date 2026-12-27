@@ -80,6 +80,7 @@ public final class Diagnostics {
 
                 copy(zip, "uml-console.log", Engines.uml(app).console());
                 copy(zip, "qemu-serial.log", RootlessPaths.serialLog(app));
+                copy(zip, "qemu-output.log", RootlessPaths.bootLog(app));
 
                 File log = new File(app.getCacheDir(), out.getName() + ".log");
                 LogStore store = LogStore.from(app);
