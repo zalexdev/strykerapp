@@ -148,6 +148,7 @@
     <string name="active_clients_not_found">未找到活跃客户端。</string>
     <string name="error">错误</string>
     <string name="ok">确定</string>
+    <string name="warning">警告</string>
     <string name="settings_title">设置</string>
     <string name="settings_subtitle">自定义 Stryker 以适应您的工作流</string>
     <string name="settings_section_wifi">WiFi</string>
@@ -391,6 +392,7 @@
     <string name="local_scan_target_invalid_ip">输入有效的 IPv4 地址</string>
     <string name="local_scan_target_invalid_cidr">输入 1 到 32 之间的 CIDR 掩码</string>
     <string name="local_scan_target_custom_label">自定义</string>
+    <string name="local_scan_permissions_desc">为了获得更准确的扫描结果，建议向应用授予以下权限：\n%s</string>
     <string name="wifi_title">Wi-Fi 网络</string>
     <string name="wifi_subtitle_scanning">正在扫描无线电波…</string>
     <string name="wifi_subtitle_done">发现 %1$d 个网络</string>

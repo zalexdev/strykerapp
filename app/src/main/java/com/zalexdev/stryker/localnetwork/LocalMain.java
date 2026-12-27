@@ -323,7 +323,7 @@ public class LocalMain extends Fragment {
         } else {
             dialog.setPositiveButton(android.R.string.ok, (d, w) -> _startScan());
         }
-        dialog.setNeutralButton(getString(R.string.settings), (d, w) -> openAppSettings());
+        dialog.setNeutralButton(getString(R.string.settings_title), (d, w) -> openAppSettings());
         if (!asWarning)
             dialog.setNegativeButton(getString(R.string.cancel), null);
         dialog.show();
