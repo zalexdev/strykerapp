@@ -963,4 +963,4 @@ public class VNCFragment extends Fragment {
             }
         }
     }
-  
+}
