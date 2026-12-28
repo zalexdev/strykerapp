@@ -135,10 +135,22 @@ class CustomizeActivity : BaseCustomizeActivity() {
 
   private fun installFileTo(uri: Uri, targetDir: String) {
     kotlin.runCatching {
-      val name = displayNameOf(uri) ?: throw IOException("No file name for $uri")
-      File(targetDir).mkdirs()
+      // DISPLAY_NAME is provider-controlled: a name like
+      // ../../../../bootroot must not escape the target directory, so keep
+      // only the final path segment and verify canonical containment.
+      val rawName = displayNameOf(uri) ?: throw IOException("No file name for $uri")
+      val name = rawName.substringAfterLast('/').substringAfterLast('\\').trim()
+      if (name.isEmpty() || name == "." || name == "..") {
+        throw IOException("Bad file name for $uri")
+      }
+      val dir = File(targetDir)
+      dir.mkdirs()
+      val dest = File(dir, name)
+      if (dest.canonicalFile.parentFile != dir.canonicalFile) {
+        throw IOException("Bad file name for $uri")
+      }
       val input = contentResolver.openInputStream(uri) ?: throw IOException("Cannot open $uri")
-      input.use { source -> FileOutputStream(File(targetDir, name)).use(source::copyTo) }
+      input.use { source -> FileOutputStream(dest).use(source::copyTo) }
     }.onFailure {
       Toast.makeText(this, getString(R.string.error) + ": ${it.localizedMessage}", Toast.LENGTH_LONG).show()
     }

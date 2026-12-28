@@ -11,6 +11,7 @@ import android.content.Intent;
 import androidx.core.app.NotificationCompat;
 
 import com.zalexdev.stryker.R;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.engine.GuestExec;
 import com.zalexdev.stryker.logger.Logger;
 import com.zalexdev.stryker.utils.Core;
@@ -86,7 +87,7 @@ public class NmapReportGenerator extends IntentService {
                 OutputStream stdin = process.getOutputStream();
                 InputStream stderr = process.getErrorStream();
                 InputStream stdout = process.getInputStream();
-                stdin.write((EXECUTE+ "'nmap "+ip+" -A --script=vuln --stats-every 1s -Pn'"+ '\n').getBytes());
+                stdin.write((EXECUTE + Apt.shellQuote("nmap " + Apt.shellQuote(ip) + " -A --script=vuln --stats-every 1s -Pn") + '\n').getBytes());
                 stdin.write(("\n").getBytes());
                 stdin.write(("\n").getBytes());
                 stdin.flush();
@@ -129,7 +130,7 @@ public class NmapReportGenerator extends IntentService {
         ArrayList<String> output = new ArrayList<>();
         GuestExec.Session s = null;
         try {
-            s = core.guest().openStream("nmap " + ip + " -A --script=vuln --stats-every 1s -Pn");
+            s = core.guest().openStream("nmap " + Apt.shellQuote(ip) + " -A --script=vuln --stats-every 1s -Pn");
             String line;
             while ((line = s.reader.readLine()) != null) {
                 if (line.startsWith(GuestExec.Session.SENTINEL)) {

@@ -14,6 +14,7 @@ import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.view.WindowCompat;
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 import com.zalexdev.stryker.R;
 import com.zalexdev.stryker.geomac.model.GeoPin;
@@ -71,7 +72,7 @@ public class GeoMacInline extends AppCompatActivity {
         final String mac = m.group();
 
         LinearProgressIndicator progress = findViewById(R.id.progressBar);
-        progress.setVisibility(View.VISIBLE);
+        progress.setVisibility(View.GONE);
         progress.setIndeterminate(true);
 
         MapView map = findViewById(R.id.geomap);
@@ -84,6 +85,15 @@ public class GeoMacInline extends AppCompatActivity {
         TextView macView = findViewById(R.id.macaddress);
         macView.setText("MAC Address: " + mac);
 
+        // Exported PROCESS_TEXT entry point: another app must not be able
+        // to trigger an external BSSID lookup + persistent pin silently.
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Look up this MAC?")
+                .setMessage("Look up " + mac + " with the location service"
+                        + " and save the result as a pin?")
+                .setNegativeButton(android.R.string.cancel, (d, w) -> finish())
+                .setPositiveButton("Look up", (d, w) -> {
+        progress.setVisibility(View.VISIBLE);
         new Thread(() -> {
             String coords = lookup(mac);
             runOnUiThread(() -> {
@@ -132,6 +142,9 @@ public class GeoMacInline extends AppCompatActivity {
                 }
             });
         }, "geomac-inline").start();
+                })
+                .setCancelable(false)
+                .show();
     }
 
     private String lookup(String mac) {

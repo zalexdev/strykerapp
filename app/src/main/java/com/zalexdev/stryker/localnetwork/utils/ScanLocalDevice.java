@@ -6,6 +6,7 @@ import android.os.AsyncTask;
 
 import com.zalexdev.stryker.custom.Device;
 import com.zalexdev.stryker.custom.Port;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.utils.Core;
 
 import java.io.BufferedReader;
@@ -49,9 +50,9 @@ public class ScanLocalDevice extends AsyncTask<Void, String, Device> {
         if (core != null && core.isRootless()) {
             String guestCmd;
             if (core.getBoolean("fast_scan")) {
-                guestCmd = "nmap " + ip + " -F --top 100 -n -Pn -sT";
+                guestCmd = "nmap " + Apt.shellQuote(ip) + " -F --top 100 -n -Pn -sT";
             } else {
-                guestCmd = "nmap " + ip + " -n -Pn -sT";
+                guestCmd = "nmap " + Apt.shellQuote(ip) + " -n -Pn -sT";
             }
             ArrayList<String> nmapoutput = core.customChrootCommand(guestCmd, true);
             if (nmapoutput == null) nmapoutput = new ArrayList<>();
@@ -66,9 +67,9 @@ public class ScanLocalDevice extends AsyncTask<Void, String, Device> {
             InputStream stderr = process.getErrorStream();
             InputStream stdout = process.getInputStream();
             if (core.getBoolean("fast_scan")) {
-                stdin.write((exec + "'nmap " + ip + " -F --top 100 -n -Pn -O  --max-os-tries 1'&&echo LOCALSCANFINISHED" + '\n').getBytes());
+                stdin.write((exec + Apt.shellQuote("nmap " + Apt.shellQuote(ip) + " -F --top 100 -n -Pn -O  --max-os-tries 1") + "&&echo LOCALSCANFINISHED" + '\n').getBytes());
             } else {
-                stdin.write((exec + "'nmap " + ip + " -n -Pn -O --max-os-tries 1 '&&echo LOCALSCANFINISHED" + '\n').getBytes());
+                stdin.write((exec + Apt.shellQuote("nmap " + Apt.shellQuote(ip) + " -n -Pn -O --max-os-tries 1") + "&&echo LOCALSCANFINISHED" + '\n').getBytes());
             }
             stdin.flush();
             stdin.close();
@@ -154,7 +155,7 @@ public class ScanLocalDevice extends AsyncTask<Void, String, Device> {
                 }}catch (Exception ignored){}
                 sb.append(banner2).append("\n");
                 sb.append(banner3).append("\n");
-                ports.get(ports.size()-1).setBanner(banner);
+                if (!ports.isEmpty()) ports.get(ports.size()-1).setBanner(banner);
             }else if (temp.contains("MAC Address")) {
                 Matcher mac = Pattern.compile("((\\w{2}:){5}\\w{2})").matcher(temp);
                 if (mac.find()) {

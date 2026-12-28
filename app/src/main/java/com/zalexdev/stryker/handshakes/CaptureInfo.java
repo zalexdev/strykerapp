@@ -5,8 +5,10 @@ import java.io.DataInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -56,6 +58,17 @@ public final class CaptureInfo {
 
     private static final int MAX_PACKETS = 400_000;
 
+    // EAPOL messages are keyed by (BSSID, station): msg1 from one AP plus
+    // msg2 from another is not a usable handshake, however the file mixes
+    // captures. SSIDs are likewise kept per BSSID.
+    private static final class Acc {
+        final Map<String, Set<Integer>> msgsByPair = new HashMap<>();
+        final Map<String, String> ssidByBssid = new HashMap<>();
+        final Set<String> pmkidPairs = new HashSet<>();
+        String firstSsid = "";
+        String firstBssid = "";
+    }
+
     private static CaptureInfo read(File f) {
         CaptureInfo out = new CaptureInfo();
         if (f == null || !f.isFile() || f.length() < 24) return out;
@@ -65,47 +78,155 @@ public final class CaptureInfo {
 
             byte[] magic = new byte[4];
             in.readFully(magic);
-            boolean little;
             int m0 = magic[0] & 0xFF, m1 = magic[1] & 0xFF, m2 = magic[2] & 0xFF, m3 = magic[3] & 0xFF;
-            if (m0 == 0xD4 && m1 == 0xC3 && m2 == 0xB2 && m3 == 0xA1) little = true;
-            else if (m0 == 0x4D && m1 == 0x3C && m2 == 0xB2 && m3 == 0xA1) little = true;
-            else if (m0 == 0xA1 && m1 == 0xB2 && m2 == 0xC3 && m3 == 0xD4) little = false;
-            else if (m0 == 0xA1 && m1 == 0xB2 && m2 == 0x3C && m3 == 0x4D) little = false;
-            else return out;
+            Acc acc = new Acc();
+            if (m0 == 0x0A && m1 == 0x0D && m2 == 0x0D && m3 == 0x0A) {
+                if (!readPcapng(in, out, acc)) return out;
+            } else {
+                boolean little;
+                if (m0 == 0xD4 && m1 == 0xC3 && m2 == 0xB2 && m3 == 0xA1) little = true;
+                else if (m0 == 0x4D && m1 == 0x3C && m2 == 0xB2 && m3 == 0xA1) little = true;
+                else if (m0 == 0xA1 && m1 == 0xB2 && m2 == 0xC3 && m3 == 0xD4) little = false;
+                else if (m0 == 0xA1 && m1 == 0xB2 && m2 == 0x3C && m3 == 0x4D) little = false;
+                else return out;
 
-            skip(in, 16);
-            int link = int32(in, little);
+                skip(in, 16);
+                int link = int32(in, little);
+                if (link != 105 && link != 127) return out;
 
-            if (link != 105 && link != 127) return out;
-
-            Set<Integer> msgs = new HashSet<>();
-            byte[] buf = new byte[65536];
-            byte[] rec = new byte[16];
-
-            while (out.packets < MAX_PACKETS) {
-                if (!readOrEof(in, rec, 16)) break;
-                int incl = little
-                        ? (rec[8] & 0xFF) | ((rec[9] & 0xFF) << 8)
-                                | ((rec[10] & 0xFF) << 16) | ((rec[11] & 0xFF) << 24)
-                        : (rec[11] & 0xFF) | ((rec[10] & 0xFF) << 8)
-                                | ((rec[9] & 0xFF) << 16) | ((rec[8] & 0xFF) << 24);
-                if (incl <= 0 || incl > buf.length) break;
-                if (!readOrEof(in, buf, incl)) break;
-                out.packets++;
-                parse(buf, incl, link, out, msgs);
+                byte[] buf = new byte[65536];
+                byte[] rec = new byte[16];
+                while (out.packets < MAX_PACKETS) {
+                    if (!readOrEof(in, rec, 16)) break;
+                    int incl = little
+                            ? (rec[8] & 0xFF) | ((rec[9] & 0xFF) << 8)
+                                    | ((rec[10] & 0xFF) << 16) | ((rec[11] & 0xFF) << 24)
+                            : (rec[11] & 0xFF) | ((rec[10] & 0xFF) << 8)
+                                    | ((rec[9] & 0xFF) << 16) | ((rec[8] & 0xFF) << 24);
+                    if (incl <= 0 || incl > buf.length) break;
+                    if (!readOrEof(in, buf, incl)) break;
+                    out.packets++;
+                    parse(buf, incl, link, acc);
+                }
             }
-
-            out.eapol = msgs.size();
-            boolean full = (msgs.contains(1) && msgs.contains(2))
-                    || (msgs.contains(2) && msgs.contains(3))
-                    || (msgs.contains(3) && msgs.contains(4));
-            if (full) out.kind = Kind.HANDSHAKE;
-            else if (out.pmkid) out.kind = Kind.PMKID;
-            else out.kind = Kind.EMPTY;
+            finish(out, acc);
         } catch (Throwable t) {
             return out;
         }
         return out;
+    }
+
+    // Minimal pcapng reader: SHB (byte-order magic), IDB link types,
+    // Enhanced/Simple Packet Blocks. .pcapng is an accepted capture
+    // extension, so it must not silently read as UNREADABLE.
+    private static boolean readPcapng(DataInputStream in, CaptureInfo out, Acc acc)
+            throws java.io.IOException {
+        byte[] head = new byte[8]; // SHB total length + byte-order magic
+        if (!readOrEof(in, head, 8)) return false;
+        boolean little;
+        if ((head[4] & 0xFF) == 0x4D && (head[5] & 0xFF) == 0x3C
+                && (head[6] & 0xFF) == 0x2B && (head[7] & 0xFF) == 0x1A) {
+            little = true;
+        } else if ((head[4] & 0xFF) == 0x1A && (head[5] & 0xFF) == 0x2B
+                && (head[6] & 0xFF) == 0x3C && (head[7] & 0xFF) == 0x4D) {
+            little = false;
+        } else {
+            return false;
+        }
+        long shbLen = u32(head, 0, little);
+        if (shbLen < 28 || shbLen > (1 << 20)) return false;
+        skip(in, (int) shbLen - 12);
+
+        List<Integer> interfaces = new ArrayList<>();
+        byte[] hdr = new byte[8];
+        byte[] buf = new byte[65536];
+        while (out.packets < MAX_PACKETS) {
+            if (!readOrEof(in, hdr, 8)) break;
+            long type = u32(hdr, 0, little);
+            long total = u32(hdr, 4, little);
+            if (total < 12 || total > (1 << 20) || (total & 3) != 0) break;
+            int bodyLen = (int) total - 12;
+            if (type == 0x0A0D0D0AL) {
+                // New section: byte order may change; re-read its magic.
+                byte[] bom = new byte[4];
+                if (bodyLen < 4 || !readOrEof(in, bom, 4)) break;
+                if ((bom[0] & 0xFF) == 0x4D && (bom[3] & 0xFF) == 0x1A) little = true;
+                else if ((bom[0] & 0xFF) == 0x1A && (bom[3] & 0xFF) == 0x4D) little = false;
+                interfaces.clear();
+                skip(in, bodyLen - 4 + 4);
+                continue;
+            }
+            if (bodyLen > buf.length + 64) {
+                skip(in, bodyLen + 4);
+                continue;
+            }
+            byte[] body = new byte[Math.max(bodyLen, 1)];
+            if (bodyLen > 0 && !readOrEof(in, body, bodyLen)) break;
+            skip(in, 4); // trailing total length
+            if (type == 1 && bodyLen >= 2) { // Interface Description
+                interfaces.add(u16(body, 0, little));
+            } else if (type == 6 && bodyLen >= 20) { // Enhanced Packet
+                long ifId = u32(body, 0, little);
+                long capLen = u32(body, 12, little);
+                if (capLen <= 0 || capLen > bodyLen - 20) continue;
+                int link = ifId < interfaces.size() ? interfaces.get((int) ifId) : -1;
+                out.packets++;
+                if (link == 105 || link == 127) {
+                    System.arraycopy(body, 20, buf, 0, (int) capLen);
+                    parse(buf, (int) capLen, link, acc);
+                }
+            } else if (type == 3 && bodyLen >= 4) { // Simple Packet
+                long pktLen = u32(body, 0, little);
+                int capLen = (int) Math.min(pktLen, bodyLen - 4);
+                if (capLen <= 0) continue;
+                int link = interfaces.isEmpty() ? -1 : interfaces.get(0);
+                out.packets++;
+                if (link == 105 || link == 127) {
+                    System.arraycopy(body, 4, buf, 0, capLen);
+                    parse(buf, capLen, link, acc);
+                }
+            }
+        }
+        return true;
+    }
+
+    private static void finish(CaptureInfo out, Acc acc) {
+        String bestPair = null;
+        Set<Integer> bestMsgs = null;
+        int bestScore = -1;
+        for (Map.Entry<String, Set<Integer>> e : acc.msgsByPair.entrySet()) {
+            Set<Integer> msgs = e.getValue();
+            boolean full = (msgs.contains(1) && msgs.contains(2))
+                    || (msgs.contains(2) && msgs.contains(3))
+                    || (msgs.contains(3) && msgs.contains(4));
+            int score = (full ? 100 : 0)
+                    + (acc.pmkidPairs.contains(e.getKey()) ? 50 : 0)
+                    + msgs.size();
+            if (score > bestScore) {
+                bestScore = score;
+                bestPair = e.getKey();
+                bestMsgs = msgs;
+            }
+        }
+        out.pmkid = !acc.pmkidPairs.isEmpty();
+        out.eapol = bestMsgs == null ? 0 : bestMsgs.size();
+        if (bestPair != null) {
+            int sep = bestPair.indexOf('|');
+            out.bssid = bestPair.substring(0, sep);
+            out.station = bestPair.substring(sep + 1);
+            String ssid = acc.ssidByBssid.get(out.bssid);
+            out.ssid = ssid != null ? ssid : acc.firstSsid;
+            boolean full = (bestMsgs.contains(1) && bestMsgs.contains(2))
+                    || (bestMsgs.contains(2) && bestMsgs.contains(3))
+                    || (bestMsgs.contains(3) && bestMsgs.contains(4));
+            if (full) out.kind = Kind.HANDSHAKE;
+            else if (out.pmkid) out.kind = Kind.PMKID;
+            else out.kind = Kind.EMPTY;
+        } else {
+            out.bssid = acc.firstBssid;
+            out.ssid = acc.firstSsid;
+            out.kind = out.pmkid ? Kind.PMKID : Kind.EMPTY;
+        }
     }
 
     private static boolean readOrEof(DataInputStream in, byte[] buf, int n)
@@ -119,7 +240,7 @@ public final class CaptureInfo {
         return true;
     }
 
-    private static void parse(byte[] p, int len, int link, CaptureInfo out, Set<Integer> msgs) {
+    private static void parse(byte[] p, int len, int link, Acc acc) {
         int off = 0;
         if (link == 127) {
             if (len < 4) return;
@@ -134,17 +255,21 @@ public final class CaptureInfo {
         int subtype = (fc >> 4) & 0xF;
 
         if (type == 0 && (subtype == 8 || subtype == 5)) {
-            if (out.ssid.isEmpty()) {
-                int ie = off + 24 + 12;
-                if (ie + 2 <= len && (p[ie] & 0xFF) == 0) {
-                    int n = p[ie + 1] & 0xFF;
-                    if (n > 0 && ie + 2 + n <= len) {
-                        String name = new String(p, ie + 2, n, java.nio.charset.StandardCharsets.UTF_8);
-                        if (!name.trim().isEmpty() && name.indexOf('\0') < 0) out.ssid = name;
+            String bssid = mac(p, off + 16);
+            if (acc.firstBssid.isEmpty()) acc.firstBssid = bssid;
+            int ie = off + 24 + 12;
+            if (ie + 2 <= len && (p[ie] & 0xFF) == 0) {
+                int n = p[ie + 1] & 0xFF;
+                if (n > 0 && ie + 2 + n <= len) {
+                    String name = new String(p, ie + 2, n, java.nio.charset.StandardCharsets.UTF_8);
+                    if (!name.trim().isEmpty() && name.indexOf('\0') < 0) {
+                        if (!acc.ssidByBssid.containsKey(bssid)) {
+                            acc.ssidByBssid.put(bssid, name);
+                        }
+                        if (acc.firstSsid.isEmpty()) acc.firstSsid = name;
                     }
                 }
             }
-            if (out.bssid.isEmpty()) out.bssid = mac(p, off + 16);
             return;
         }
 
@@ -173,12 +298,16 @@ public final class CaptureInfo {
         else if (mic && secure) msg = 4;
         else if (mic) msg = 2;
         else return;
-        msgs.add(msg);
 
         boolean fromAp = msg == 1 || msg == 3;
         String a1 = mac(p, off + 4), a2 = mac(p, off + 10);
-        if (out.bssid.isEmpty()) out.bssid = fromAp ? a2 : a1;
-        if (out.station.isEmpty()) out.station = fromAp ? a1 : a2;
+        String pair = (fromAp ? a2 : a1) + "|" + (fromAp ? a1 : a2);
+        Set<Integer> msgs = acc.msgsByPair.get(pair);
+        if (msgs == null) {
+            msgs = new HashSet<>();
+            acc.msgsByPair.put(pair, msgs);
+        }
+        msgs.add(msg);
 
         if (msg == 1 && kdLen >= 22) {
             int d = k + 99;
@@ -188,7 +317,7 @@ public final class CaptureInfo {
                 if (t == 0xDD && n >= 20 && d + 6 <= end
                         && (p[d + 2] & 0xFF) == 0x00 && (p[d + 3] & 0xFF) == 0x0F
                         && (p[d + 4] & 0xFF) == 0xAC && (p[d + 5] & 0xFF) == 0x04) {
-                    out.pmkid = true;
+                    acc.pmkidPairs.add(pair);
                 }
                 d += 2 + n;
             }
@@ -202,6 +331,22 @@ public final class CaptureInfo {
             sb.append(String.format("%02X", p[at + i]));
         }
         return sb.toString();
+    }
+
+    private static int u16(byte[] b, int at, boolean little) {
+        return little
+                ? (b[at] & 0xFF) | ((b[at + 1] & 0xFF) << 8)
+                : ((b[at] & 0xFF) << 8) | (b[at + 1] & 0xFF);
+    }
+
+    private static long u32(byte[] b, int at, boolean little) {
+        long v = 0;
+        if (little) {
+            for (int i = 3; i >= 0; i--) v = (v << 8) | (b[at + i] & 0xFF);
+        } else {
+            for (int i = 0; i < 4; i++) v = (v << 8) | (b[at + i] & 0xFF);
+        }
+        return v;
     }
 
     private static int int32(DataInputStream in, boolean little) throws java.io.IOException {

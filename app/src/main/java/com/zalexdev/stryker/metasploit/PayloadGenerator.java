@@ -21,6 +21,7 @@ import com.google.android.material.textfield.MaterialAutoCompleteTextView;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 import com.zalexdev.stryker.R;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.utils.AdvancedProcess;
 import com.zalexdev.stryker.utils.Core;
 
@@ -85,7 +86,10 @@ public final class PayloadGenerator {
             String ip = ipField.getText() == null ? "" : ipField.getText().toString().trim();
             String port = portField.getText() == null ? "" : portField.getText().toString().trim();
             String name = nameField.getText() == null ? "" : nameField.getText().toString().trim();
-            if (type.length() < 2 || port.length() < 1 || ip.length() < 7 || name.length() < 1) {
+            int portNum;
+            try { portNum = Integer.parseInt(port); } catch (NumberFormatException e) { portNum = -1; }
+            if (type.length() < 2 || portNum < 1 || portNum > 65535 || ip.length() < 7
+                    || name.length() < 1 || name.contains("/") || name.contains("\\")) {
                 Toast.makeText(context, R.string.payload_invalid, Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -96,7 +100,8 @@ public final class PayloadGenerator {
             status.setText(R.string.payload_status_running);
             generate.setEnabled(false);
 
-            String cmd = "msfpc " + type + " " + ip + " " + port;
+            String cmd = "msfpc " + Apt.shellQuote(type) + " " + Apt.shellQuote(ip)
+                    + " " + portNum;
             msfpc[0] = new AdvancedProcess(activity, context, cmd, true) {
                 @Override
                 public void onFinished(ArrayList<String> outputList) {
@@ -120,15 +125,16 @@ public final class PayloadGenerator {
                                 java.util.regex.Pattern.compile("created:\\s*'([^']+)'").matcher(created);
                         if (!m.find()) return;
                         new Thread(() -> {
-                            core.customChrootCommand("mkdir -p " + core.guestShare() + "/payloads", true);
+                            core.customChrootCommand("mkdir -p "
+                                    + Apt.shellQuote(core.guestShare() + "/payloads"), true);
                             String srcPath = m.group(1).replaceAll("/+", "/");
                             String baseName = srcPath.substring(srcPath.lastIndexOf('/') + 1);
                             int dot = baseName.lastIndexOf('.');
                             String ext = dot >= 0 ? baseName.substring(dot) : "";
                             String fileName = name + ext;
                             core.customChrootCommand(
-                                    "cp '" + srcPath + "' '" + core.guestShare() + "/payloads/"
-                                            + fileName + "'",
+                                    "cp -- " + Apt.shellQuote(srcPath) + " "
+                                            + Apt.shellQuote(core.guestShare() + "/payloads/" + fileName),
                                     true);
                         }).start();
                     }

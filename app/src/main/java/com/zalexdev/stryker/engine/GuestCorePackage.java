@@ -13,9 +13,21 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
+/**
+ * The bundled guest-core package. The embedded secret below is obfuscation
+ * only: it ships in the APK, so anyone can extract it, decrypt the package
+ * and re-encrypt a tampered one that still passes the GCM tag. Integrity
+ * therefore comes from PINNED_SHA256, the SHA-256 of the bundled .enc
+ * asset, verified before decryption; update it whenever the asset is
+ * regenerated. (A real fix would verify an Ed25519 signature from a key
+ * that never ships in the app.)
+ */
 public final class GuestCorePackage {
 
     public static final String ASSET = "rootless/stryker-guest-core.tar.enc";
+
+    private static final String PINNED_SHA256 =
+            "ddbef53cf81ea313cb24ef5869be4d6f924d34bfa99d5a15dcde70f5c78637c0";
 
     private static final byte[] MAGIC = {'S', 'T', 'R', 'K', 'C', 'O', 'R', 'E'};
     private static final int VERSION = 1;
@@ -35,6 +47,11 @@ public final class GuestCorePackage {
             container = readAll(in);
         } finally {
             try { in.close(); } catch (IOException ignored) { }
+        }
+
+        String actualSha = sha256Hex(container);
+        if (!PINNED_SHA256.equalsIgnoreCase(actualSha)) {
+            throw new IOException("guest core package failed its integrity check");
         }
 
         int header = MAGIC.length + 1 + SALT_LEN + IV_LEN;
@@ -66,13 +83,31 @@ public final class GuestCorePackage {
             throw new IOException("guest core package could not be opened: " + e, e);
         }
 
-        FileOutputStream out = new FileOutputStream(dest);
+        // dest often sits in the shared directory the guest reads from;
+        // create it O_EXCL so a planted symlink cannot redirect the write.
+        java.io.OutputStream out = SafeStaging.createNew(dest);
         try {
             out.write(plain);
             out.flush();
-            out.getFD().sync();
+            if (out instanceof FileOutputStream) {
+                ((FileOutputStream) out).getFD().sync();
+            }
         } finally {
             try { out.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private static String sha256Hex(byte[] data) throws IOException {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            throw new IOException("SHA-256 unavailable", e);
         }
     }
 

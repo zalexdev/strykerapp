@@ -6,13 +6,16 @@ import android.annotation.SuppressLint;
 import android.os.AsyncTask;
 
 import com.zalexdev.stryker.custom.WiFINetwork;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.utils.Core;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -42,7 +45,7 @@ public class ScanWifi extends AsyncTask<Void, String, ArrayList<WiFINetwork>> {
         String line;
         ArrayList<WiFINetwork> result = new ArrayList<>();
         if (core.isRootless()) {
-            ArrayList<String> out = core.customChrootCommand("iw dev " + wlan + " scan 2>&1");
+            ArrayList<String> out = core.customChrootCommand("iw dev " + Apt.shellQuote(wlan) + " scan 2>&1");
             result = parsewifi(out);
             if (result.isEmpty()) {
                 result = parseWifiLenient(out);
@@ -55,7 +58,7 @@ public class ScanWifi extends AsyncTask<Void, String, ArrayList<WiFINetwork>> {
             OutputStream stdin = process.getOutputStream();
             InputStream stderr = process.getErrorStream();
             InputStream stdout = process.getInputStream();
-            stdin.write((exec + "'iw dev " + wlan + " scan'&&echo SCANFINISHED" + '\n').getBytes());
+            stdin.write((exec + Apt.shellQuote("iw dev " + Apt.shellQuote(wlan) + " scan") + "&&echo SCANFINISHED" + '\n').getBytes());
             stdin.flush();
             stdin.close();
             ArrayList<String> out2 = new ArrayList<>();
@@ -95,110 +98,38 @@ public class ScanWifi extends AsyncTask<Void, String, ArrayList<WiFINetwork>> {
 
     }
 
+    // Per-BSS block parser: a network is emitted when the next BSS block
+    // starts (or at EOF), fields are matched by line prefix, and WPS/model
+    // lines belong to the block they appear in. The old substring/count
+    // machine let an attacker SSID like "signal: 99" hijack a branch,
+    // dropped APs missing a channel line, and attributed WPS/model flags
+    // to the previous network.
     public ArrayList<WiFINetwork> parsewifi(ArrayList<String> output) {
-        WiFINetwork wifi = new WiFINetwork();
-        ArrayList<WiFINetwork> networks = new ArrayList<>();
-        count = 0;
-        count2 = 0;
-        ArrayList<String> tempInfo = new ArrayList<>();
-        for (int i = 0; i < output.size(); i++) {
-            tempInfo.add(output.get(i));
-            try{
-            String temp = output.get(i).trim().replace("*", "");
-            if (temp.contains("BSS") && temp.contains("wlan") && !temp.contains("Load") && !temp.contains("width") && !temp.contains("scan")) {
-                if (tempInfo.size() > 0 && networks.size() > 0) {
-                    tempInfo.remove(tempInfo.size() - 1);
-                    networks.get(networks.size() - 1).setInfo(tempInfo);
-                    tempInfo = new ArrayList<>();
-                }
-                Matcher m = Pattern.compile("((\\w{2}:){5}\\w{2})").matcher(temp);
-                String mac = "";
-                if (m.find()) {
-                    mac = m.group();
-                }
-                count = count + 1;
-                wifi.setMac(mac);
-                String vendor = core.getVendorByMacFromDB(wifi.getMac());
-                if (!vendor.equals("")){
-                    wifi.setVendor(vendor);}
-                else{
-                    wifi.setVendor("Unknown");
-                }
-            } else if (temp.contains("signal:")) {
-                String power = temp.replace("signal:", "").replace("dBm", "");
-                Matcher m = Pattern.compile("\\d+").matcher(power);
-                if (m.find()){
-                wifi.setPower(Integer.parseInt(m.group()));}
-                count = count + 1;
-            } else if (temp.contains("SSID:")) {
-                String name = temp.replace("SSID:", "");
-                if (name.contains("\\x")) {
-                    try {
-                        for(String s: core.customChrootCommand("echo -e \"SSID: " + name + "\"")){
-                            if (s.contains("SSID:")){
-                                name = s.replace("SSID:", "");
-                            }
-                        }
-                    } catch (Exception e) {
+        return parseWifiLenient(output);
+    }
 
-                    }
-                    if (name.contains("\\x") || name.length()<2) {
-                        name = "Unsupported name";
-                    }
-
-                }
-                if (name.length() != 0) {
-                    wifi.setSsid(name);
-                } else {
-                    wifi.setSsid("Hidden network");
-                }
-                count = count + 1;
-            } else if (temp.contains("DS Parameter set: channel") && count == 3) {
-                String ch = temp.replace("DS Parameter set: channel", "");
-                Matcher m = Pattern.compile("\\d+").matcher(ch);
-                if (m.find()){
-                wifi.setChannel(Integer.parseInt(m.group()));}
-                count = count + 1;
-            } else if (temp.contains("primary channel:") && count == 3) {
-                String ch = temp.replace("primary channel:", "");
-                wifi.setIs5hhz(true);
-                Matcher m = Pattern.compile("\\d+").matcher(ch);
-                if (m.find()){
-                    wifi.setChannel(Integer.parseInt(m.group()));}
-                count = count + 1;
-            }
-            if (count == 4) {
-
-                networks.add(wifi);
-                count = 0;
-                wifi = new WiFINetwork();
-
-            }
-            if (networks.size()> 0) {
-                if (temp.contains("WPS:") && temp.contains("Version")) {
-                    networks.get(networks.size() - 1).setWps(true);
-                } else if (temp.contains("Model:")) {
-                    String model = temp.replace("Model:", "");
-                    networks.get(networks.size() - 1).setModel(model);
-                    networks.get(networks.size() - 1).setVulnerable(core.checkModel(model));
-                    networks.get(networks.size() - 1).setVulnVerified(core.isPixieVerified(model));
-                } else if (temp.contains("0x01")) {
-                    networks.get(networks.size() - 1).setBlocked(true);
-                }else if (temp.contains("Device name:")){
-                    String name = temp.replace("Device name:", "");
-                    networks.get(networks.size() - 1).setName(name);
-                }
-            }
-
-            }
-            catch (Exception e){
+    // iw prints non-printable SSID bytes as \xHH. Decode the byte
+    // sequence and interpret it as UTF-8; malformed escapes are left
+    // untouched so callers can reject them.
+    static String decodeSsidEscapes(String name) {
+        if (name == null || !name.contains("\\x")) return name;
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        int i = 0;
+        while (i < name.length()) {
+            if (name.startsWith("\\x", i) && i + 3 < name.length()
+                    && Character.digit(name.charAt(i + 2), 16) >= 0
+                    && Character.digit(name.charAt(i + 3), 16) >= 0) {
+                bytes.write(Integer.parseInt(name.substring(i + 2, i + 4), 16));
+                i += 4;
+            } else {
+                int cp = name.codePointAt(i);
+                byte[] encoded = new String(Character.toChars(cp))
+                        .getBytes(StandardCharsets.UTF_8);
+                bytes.write(encoded, 0, encoded.length);
+                i += Character.charCount(cp);
             }
         }
-        if (tempInfo.size() > 0 && networks.size() > 0) {
-            networks.get(networks.size() - 1).setInfo(tempInfo);
-            tempInfo = new ArrayList<>();
-        }
-        return networks;
+        return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
     }
 
     public ArrayList<WiFINetwork> parseWifiLenient(ArrayList<String> output) {
@@ -207,40 +138,55 @@ public class ScanWifi extends AsyncTask<Void, String, ArrayList<WiFINetwork>> {
         ArrayList<String> info = new ArrayList<>();
         for (String raw : output) {
             if (raw == null) continue;
-            String t = raw.trim().replace("*", "").trim();
-            if (t.startsWith("BSS ") && t.contains(":")) {
+            String t = raw.trim();
+            if (t.startsWith("* ")) t = t.substring(2).trim();
+            Matcher bssMac = t.startsWith("BSS ")
+                    ? Pattern.compile("((\\w{2}:){5}\\w{2})").matcher(t) : null;
+            if (bssMac != null && bssMac.find()) {
                 if (cur != null && cur.getMac() != null && !cur.getMac().isEmpty()) {
                     cur.setInfo(info);
                     networks.add(cur);
                 }
                 cur = new WiFINetwork();
                 info = new ArrayList<>();
-                Matcher m = Pattern.compile("((\\w{2}:){5}\\w{2})").matcher(t);
-                if (m.find()) {
-                    cur.setMac(m.group());
-                    String vendor = core.getVendorByMacFromDB(m.group());
-                    cur.setVendor(vendor.isEmpty() ? "Unknown" : vendor);
-                }
+                info.add(raw);
+                cur.setMac(bssMac.group());
+                String vendor = core.getVendorByMacFromDB(bssMac.group());
+                cur.setVendor(vendor == null || vendor.isEmpty() ? "Unknown" : vendor);
                 cur.setSsid("Hidden network");
             } else if (cur != null) {
                 info.add(raw);
                 if (t.startsWith("SSID:")) {
-                    String name = t.substring(5).trim();
-                    if (!name.isEmpty() && !name.contains("\\x")) cur.setSsid(name);
+                    String name = t.substring(5);
+                    if (name.startsWith(" ")) name = name.substring(1);
+                    if (!name.trim().isEmpty()) {
+                        name = decodeSsidEscapes(name);
+                        cur.setSsid(name.contains("\\x") ? "Unsupported name" : name);
+                    }
                 } else if (t.startsWith("signal:")) {
                     Matcher m = Pattern.compile("\\d+").matcher(t.replace("signal:", "").replace("dBm", ""));
                     if (m.find()) { try { cur.setPower(Integer.parseInt(m.group())); } catch (Exception ignored) {} }
-                } else if (t.contains("WPS:") && t.contains("Version")) {
+                } else if (t.startsWith("freq:")) {
+                    Matcher m = Pattern.compile("\\d+").matcher(t.substring(5));
+                    if (m.find()) {
+                        try { cur.setIs5hhz(Integer.parseInt(m.group()) > 4000); }
+                        catch (Exception ignored) {}
+                    }
+                } else if (t.startsWith("WPS:") && t.contains("Version")) {
                     cur.setWps(true);
-                } else if (t.contains("primary channel:")) {
+                } else if (t.startsWith("AP setup locked:") && t.contains("0x01")) {
+                    cur.setBlocked(true);
+                } else if (t.startsWith("Device name:")) {
+                    cur.setName(t.substring("Device name:".length()).trim());
+                } else if (t.startsWith("primary channel:")) {
                     cur.setIs5hhz(true);
                     Matcher m = Pattern.compile("\\d+").matcher(t.replace("primary channel:", ""));
                     if (m.find()) { try { cur.setChannel(Integer.parseInt(m.group())); } catch (Exception ignored) {} }
-                } else if (t.contains("DS Parameter set: channel")) {
+                } else if (t.startsWith("DS Parameter set: channel")) {
                     Matcher m = Pattern.compile("\\d+").matcher(t.replace("DS Parameter set: channel", ""));
                     if (m.find()) { try { cur.setChannel(Integer.parseInt(m.group())); } catch (Exception ignored) {} }
                 } else if (t.startsWith("Model:")) {
-                    String model = t.replace("Model:", "").trim();
+                    String model = t.substring("Model:".length()).trim();
                     cur.setModel(model);
                     cur.setVulnerable(core.checkModel(model));
                     cur.setVulnVerified(core.isPixieVerified(model));

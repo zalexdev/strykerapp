@@ -26,7 +26,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
-import android.preference.PreferenceManager;
 import android.text.TextUtils;
 import android.text.format.Formatter;
 import android.view.View;
@@ -92,6 +91,11 @@ public class Core {
     public final int versionInt = BuildConfig.VERSION_CODE;
     public HashMap<String, String> vendorDB = new HashMap<String, String>();
     private final SharedPreferences preferences;
+    /** True when the Keystore-backed store could not be opened and
+     *  preferences are ephemeral rather than plaintext (see constructor). */
+    public static volatile boolean encryptedPrefsUnavailable;
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            encryptedPrefsWarningShown = new java.util.concurrent.atomic.AtomicBoolean();
     public Context context;
     public Process process;
     public MonitorManager monitorManager;
@@ -125,7 +129,6 @@ public class Core {
                     EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             );
         } catch (GeneralSecurityException | IOException e) {
-            e.printStackTrace();
             try {
                 String masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC);
                     preferences1 =  EncryptedSharedPreferences.create(
@@ -135,10 +138,24 @@ public class Core {
                     EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                     EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             ); } catch (GeneralSecurityException | IOException ex) {
-            ex.printStackTrace();
-            preferences1 = PreferenceManager.getDefaultSharedPreferences(context);
+            // Fail closed: this store holds WiFi PSKs/PINs and the VNC
+            // password, so never silently downgrade to plaintext prefs.
+            // Settings simply do not persist until the Keystore recovers.
+            encryptedPrefsUnavailable = true;
+            StrykerLog.e("Core", "Encrypted preferences unavailable; "
+                    + "refusing plaintext fallback", ex);
+            preferences1 = new EphemeralPreferences();
         }}
         preferences = preferences1;
+        if (encryptedPrefsUnavailable
+                && encryptedPrefsWarningShown.compareAndSet(false, true)) {
+            // Tell the user once per process instead of silently losing
+            // every setting; still no plaintext fallback.
+            new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(context,
+                    "Secure storage is unavailable, so settings will not be "
+                            + "saved until the Android Keystore recovers.",
+                    Toast.LENGTH_LONG).show());
+        }
         logger = new Logger();
         monitorManager = new MonitorManager(this);
     }
@@ -200,6 +217,13 @@ public class Core {
     public void copyToClipBoard(String s){
         ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
         ClipData clip = ClipData.newPlainText("Stryker", s);
+        // Callers copy recovered passwords/keys; keep them out of the
+        // clipboard preview/history UI where the platform supports it.
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            android.os.PersistableBundle extras = new android.os.PersistableBundle();
+            extras.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true);
+            clip.getDescription().setExtras(extras);
+        }
         clipboard.setPrimaryClip(clip);
     }
     public ArrayList<String> getNetwork(String bssid){
@@ -216,8 +240,23 @@ public class Core {
     }
 
 
+    // Interface names are interpolated into root shell commands all
+    // over the app; only ever store/return a plain kernel-style name.
+    public static boolean isValidInterfaceName(String name) {
+        return name != null && name.matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}");
+    }
+
+    private static boolean isInterfacePref(String key) {
+        return key != null && key.startsWith("wlan_");
+    }
+
     public String getString(String key) {
-        return preferences.getString(key, "");
+        String value = preferences.getString(key, "");
+        if (isInterfacePref(key) && value != null && !value.isEmpty()
+                && !isValidInterfaceName(value)) {
+            return "";
+        }
+        return value;
     }
     public ArrayList<String> getListString(String key) {
         try {
@@ -244,6 +283,10 @@ public class Core {
 
     public void putString(String key, String value) {
         isNull(key);
+        if (isInterfacePref(key) && value != null && !value.isEmpty()
+                && !isValidInterfaceName(value)) {
+            return;
+        }
         preferences.edit().putString(key, value).apply();
     }
 
@@ -346,7 +389,7 @@ public class Core {
             if (fs != null) for (File f : fs) names.add(f.getName());
             return names;
         }
-        return customCommand("ls "+parentDir);
+        return customCommand("ls -- " + Apt.shellQuote(parentDir));
     }
 
 
@@ -383,7 +426,7 @@ public class Core {
     }
     public void updateExploits(){
         customChrootCommand("rm -rf /exploits; mkdir -p /exploits; "
-                + "cp -f " + guestShare() + "/exploits/* /exploits/ 2>/dev/null; "
+                + "cp -f " + Apt.shellQuote(guestShare() + "/exploits") + "/* /exploits/ 2>/dev/null; "
                 + "chmod -R 0755 /exploits", true);
     }
 
@@ -677,7 +720,11 @@ public class Core {
     public void guestRemove(String spaceSeparatedPaths){
         if (spaceSeparatedPaths == null || spaceSeparatedPaths.trim().isEmpty()) return;
         if (isRootless()) {
-            customChrootCommand("rm -rf " + spaceSeparatedPaths, true);
+            StringBuilder rootlessCmd = new StringBuilder("rm -rf --");
+            for (String p : spaceSeparatedPaths.trim().split("\\s+")) {
+                if (!p.isEmpty()) rootlessCmd.append(' ').append(Apt.shellQuote(p));
+            }
+            customChrootCommand(rootlessCmd.toString(), true);
             return;
         }
         StringBuilder cmd = new StringBuilder("rm -rf");
@@ -717,7 +764,7 @@ public class Core {
         return false;
     }
     public boolean unzip(String zipFile, String targetDirectory)  {
-        customCommand(BUSYBOX+"unzip -o "+zipFile+" -d "+targetDirectory);
+        customCommand(BUSYBOX + "unzip -o " + Apt.shellQuote(zipFile) + " -d " + Apt.shellQuote(targetDirectory));
         return checkFolder(targetDirectory);
 
     }
@@ -919,8 +966,8 @@ public class Core {
             boolean there = "-d".equals(test) ? f.isDirectory() : f.isFile();
             return there ? Presence.YES : Presence.NO;
         }
-        String cmd = "printf '" + PROBE_MARK + "%s\\n' \"$([ " + test + " " + path
-                + " ] && echo 1 || echo 0)\"";
+        String cmd = "printf '" + PROBE_MARK + "%s\\n' \"$([ " + test + " "
+                + Apt.shellQuote(path) + " ] && echo 1 || echo 0)\"";
         for (int attempt = 0; attempt < PROBE_ATTEMPTS; attempt++) {
             for (String line : customCommand(cmd, true)) {
                 if (line == null) continue;
@@ -974,6 +1021,10 @@ public class Core {
 
 
     private static final String RC_MARK = "__STRYKER_RC__";
+    // Per-instance nonce so command output (banner/SSID/...) containing the
+    // fixed marker cannot fake completion with exit 0.
+    private final String rcMark = RC_MARK
+            + java.util.UUID.randomUUID().toString().replace("-", "") + ":";
     private static final long IDLE_LIMIT_MS = 10 * 60 * 1000L;
 
     private ArrayList<String> pumpProcess(Process process, String script, boolean log, String tool,
@@ -986,11 +1037,22 @@ public class Core {
         ArrayList<String> result = new ArrayList<>();
         if (process == null) return result;
         final ArrayList<String> errors = new ArrayList<>();
+        // Shared with the stderr/watchdog threads: atomics, and stderr
+        // counts as activity so a stderr-only installer is not killed
+        // while it is making progress.
+        final java.util.concurrent.atomic.AtomicLong lastActivity =
+                new java.util.concurrent.atomic.AtomicLong(
+                        android.os.SystemClock.elapsedRealtime());
+        final java.util.concurrent.atomic.AtomicBoolean finished =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicBoolean timedOut =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
         Thread errReader = new Thread(() -> {
             try (BufferedReader br = new BufferedReader(
                     new InputStreamReader(process.getErrorStream()))) {
                 String l;
                 while ((l = br.readLine()) != null) {
+                    lastActivity.set(android.os.SystemClock.elapsedRealtime());
                     synchronized (errors) { errors.add(l); }
                     if (log) logger.writeLine(l, 3, tool);
                 }
@@ -999,15 +1061,12 @@ public class Core {
         }, "stryker-su-stderr");
         errReader.setDaemon(true);
         errReader.start();
-        final long[] lastActivity = {android.os.SystemClock.elapsedRealtime()};
-        final boolean[] finished = {false};
-        final boolean[] timedOut = {false};
         Thread watchdog = new Thread(() -> {
-            while (!finished[0]) {
+            while (!finished.get()) {
                 try { Thread.sleep(5000); } catch (InterruptedException e) { return; }
-                if (finished[0]) return;
-                if (android.os.SystemClock.elapsedRealtime() - lastActivity[0] > idleLimitMs) {
-                    timedOut[0] = true;
+                if (finished.get()) return;
+                if (android.os.SystemClock.elapsedRealtime() - lastActivity.get() > idleLimitMs) {
+                    timedOut.set(true);
                     process.destroy();
                     return;
                 }
@@ -1025,11 +1084,11 @@ public class Core {
             String line;
             boolean pendingBlank = false;
             while ((line = br.readLine()) != null) {
-                if (line.startsWith(RC_MARK)) {
+                if (line.startsWith(rcMark)) {
                     sawMark = true;
                     break;
                 }
-                lastActivity[0] = android.os.SystemClock.elapsedRealtime();
+                lastActivity.set(android.os.SystemClock.elapsedRealtime());
                 if (line.isEmpty()) {
                     pendingBlank = true;
                     continue;
@@ -1055,13 +1114,13 @@ public class Core {
             Thread.currentThread().interrupt();
         } catch (IOException ignored) {
         } finally {
-            finished[0] = true;
+            finished.set(true);
             watchdog.interrupt();
             try { errReader.join(sawMark ? 300 : 2000); } catch (InterruptedException ignored) {}
             process.destroy();
         }
-        if (timedOut[0]) {
-            String msg = "command produced no output for " + (IDLE_LIMIT_MS / 60000)
+        if (timedOut.get()) {
+            String msg = "command produced no output for " + (idleLimitMs / 60000)
                     + " min and was killed";
             result.add("[E] " + msg);
             logger.writeLine(msg, 3, tool);
@@ -1070,8 +1129,8 @@ public class Core {
         return result;
     }
 
-    private static String terminated(String command) {
-        return command + "\nprintf '\\n" + RC_MARK + "%s\\n' \"$?\"\n";
+    private String terminated(String command) {
+        return command + "\nprintf '\\n" + rcMark + "%s\\n' \"$?\"\n";
     }
 
     public String executeCommand(String command){
@@ -1243,22 +1302,43 @@ public class Core {
             }
             return;
         }
-        customCommand("mv " + source + " " + destination);
+        customCommand("[ ! -L " + Apt.shellQuote(stripTrailingSlashes(destination)) + " ] && mv -- " + Apt.shellQuote(source) + " " + Apt.shellQuote(destination));
     }
-    public void copyFile(@NonNull String source, @NonNull String destination){
-        customCommand("cp -R " + source + " " + destination);
+    // A trailing slash makes rm/cp follow a planted symlink at the
+    // final component; strip it and refuse symlinked endpoints so a
+    // link in shared storage cannot redirect a root rm -rf/cp -R.
+    private static String stripTrailingSlashes(String path) {
+        if (path == null) return "";
+        int end = path.length();
+        while (end > 1 && path.charAt(end - 1) == '/') end--;
+        return path.substring(0, end);
+    }
 
+    public void copyFile(@NonNull String source, @NonNull String destination){
+        String src = stripTrailingSlashes(source);
+        String dst = stripTrailingSlashes(destination);
+        customCommand("[ ! -L " + Apt.shellQuote(src) + " ] && [ ! -L "
+                + Apt.shellQuote(dst) + " ] && cp -R -- "
+                + Apt.shellQuote(src) + " " + Apt.shellQuote(dst));
     }
     public void deleteFile(@NonNull String file){
         if (isRootless()) {
             deleteRecursively(new File(file));
             return;
         }
-        customCommand("rm -rf " + file);
+        String target = stripTrailingSlashes(file);
+        customCommand("[ ! -L " + Apt.shellQuote(target) + " ] && rm -rf -- " + Apt.shellQuote(target));
     }
 
     private static void deleteRecursively(File target) {
-        if (target == null || !target.exists()) return;
+        if (target == null) return;
+        // SafeStaging.isSymlink() uses Os.lstat (API 21+); Files.*
+        // needs API 26 and minSdk is 24 with no desugaring.
+        if (com.zalexdev.stryker.engine.SafeStaging.isSymlink(target)) {
+            target.delete();
+            return;
+        }
+        if (!target.exists()) return;
         File[] children = target.listFiles();
         if (children != null) {
             for (File c : children) deleteRecursively(c);
@@ -1271,13 +1351,58 @@ public class Core {
             new File(folder).mkdirs();
             return;
         }
-        customCommand("mkdir " + folder);
+        customCommand("mkdir -- " + Apt.shellQuote(stripTrailingSlashes(folder)));
 
     }
+    /**
+     * Restricts the app-private files directory to the owner. This used to
+     * run a recursive world-writable chmod over a directory holding root-run
+     * scripts (bootroot, busybox) and the guest SSH key, undoing the key's
+     * 0600; now directories become owner-only, files keep owner read/write
+     * (plus owner execute where they already had it), and symlinks are
+     * never followed out of the tree.
+     */
     public void chmodFolder(@NonNull String folder){
         if (isRootless()) return;
-        customCommand("chmod 777 -R " + folder);
+        restrictToOwner(new File(folder));
+        File guestKey = new File(folder, "ssh/id_guest");
+        if (guestKey.isFile()) {
+            guestKey.setReadable(false, false);
+            guestKey.setReadable(true, true);
+            guestKey.setWritable(false, false);
+            guestKey.setExecutable(false, false);
+        }
+    }
 
+    private static void restrictToOwner(File file) {
+        try {
+            if (android.system.OsConstants.S_ISLNK(
+                    android.system.Os.lstat(file.getAbsolutePath()).st_mode)) {
+                return;
+            }
+        } catch (Exception e) {
+            return;
+        }
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) restrictToOwner(child);
+            }
+            file.setReadable(false, false);
+            file.setReadable(true, true);
+            file.setWritable(false, false);
+            file.setWritable(true, true);
+            file.setExecutable(false, false);
+            file.setExecutable(true, true);
+        } else if (file.isFile()) {
+            boolean executable = file.canExecute();
+            file.setReadable(false, false);
+            file.setReadable(true, true);
+            file.setWritable(false, false);
+            file.setWritable(true, true);
+            file.setExecutable(false, false);
+            if (executable) file.setExecutable(true, true);
+        }
     }
     public boolean checkInet(){
         logger.writeLine("Checking internet connection...",1);
@@ -1531,10 +1656,10 @@ public class Core {
         String cmd =
             "rfkill unblock all 2>/dev/null || for f in /sys/class/rfkill/*/state; do echo 1 > \"$f\" 2>/dev/null; done; "
           + "pkill wpa_supplicant 2>/dev/null; "
-          + "for i in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do case \"$i\" in *mon) [ \"$i\" = \"" + iface + "\" ] || iw dev \"$i\" del 2>/dev/null;; esac; done; "
-          + "ip link set " + iface + " down 2>/dev/null; "
-          + "iw dev " + iface + " set type managed 2>/dev/null; "
-          + "ip link set " + iface + " up 2>&1";
+          + "for i in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do case \"$i\" in *mon) [ \"$i\" = " + Apt.shellQuote(iface) + " ] || iw dev \"$i\" del 2>/dev/null;; esac; done; "
+          + "ip link set " + Apt.shellQuote(iface) + " down 2>/dev/null; "
+          + "iw dev " + Apt.shellQuote(iface) + " set type managed 2>/dev/null; "
+          + "ip link set " + Apt.shellQuote(iface) + " up 2>&1";
         return customChrootCommand(cmd);
     }
 
@@ -1596,6 +1721,73 @@ public class Core {
         ArrayList<String> credsList = getListString("creds");
         credsList.remove(position);
         putListString("creds",credsList);
+    }
+
+    /** In-memory-only preferences used when encrypted storage is
+     *  unavailable, so secrets are never written in plaintext. */
+    private static final class EphemeralPreferences implements SharedPreferences {
+        private final HashMap<String, Object> values = new HashMap<>();
+
+        @Override public synchronized java.util.Map<String, ?> getAll() {
+            return new HashMap<>(values);
+        }
+        @Override public synchronized String getString(String key, String def) {
+            Object v = values.get(key);
+            return v instanceof String ? (String) v : def;
+        }
+        @Override @SuppressWarnings("unchecked")
+        public synchronized java.util.Set<String> getStringSet(String key,
+                java.util.Set<String> def) {
+            Object v = values.get(key);
+            return v instanceof java.util.Set ? (java.util.Set<String>) v : def;
+        }
+        @Override public synchronized int getInt(String key, int def) {
+            Object v = values.get(key);
+            return v instanceof Integer ? (Integer) v : def;
+        }
+        @Override public synchronized long getLong(String key, long def) {
+            Object v = values.get(key);
+            return v instanceof Long ? (Long) v : def;
+        }
+        @Override public synchronized float getFloat(String key, float def) {
+            Object v = values.get(key);
+            return v instanceof Float ? (Float) v : def;
+        }
+        @Override public synchronized boolean getBoolean(String key, boolean def) {
+            Object v = values.get(key);
+            return v instanceof Boolean ? (Boolean) v : def;
+        }
+        @Override public synchronized boolean contains(String key) {
+            return values.containsKey(key);
+        }
+        @Override public Editor edit() { return new EphemeralEditor(); }
+        @Override public void registerOnSharedPreferenceChangeListener(
+                OnSharedPreferenceChangeListener listener) { }
+        @Override public void unregisterOnSharedPreferenceChangeListener(
+                OnSharedPreferenceChangeListener listener) { }
+
+        private final class EphemeralEditor implements Editor {
+            private final HashMap<String, Object> pending = new HashMap<>();
+            private boolean clear;
+            @Override public Editor putString(String k, String v) { pending.put(k, v); return this; }
+            @Override public Editor putStringSet(String k, java.util.Set<String> v) { pending.put(k, v); return this; }
+            @Override public Editor putInt(String k, int v) { pending.put(k, v); return this; }
+            @Override public Editor putLong(String k, long v) { pending.put(k, v); return this; }
+            @Override public Editor putFloat(String k, float v) { pending.put(k, v); return this; }
+            @Override public Editor putBoolean(String k, boolean v) { pending.put(k, v); return this; }
+            @Override public Editor remove(String k) { pending.put(k, null); return this; }
+            @Override public Editor clear() { clear = true; return this; }
+            @Override public boolean commit() { apply(); return true; }
+            @Override public void apply() {
+                synchronized (EphemeralPreferences.this) {
+                    if (clear) values.clear();
+                    for (java.util.Map.Entry<String, Object> e : pending.entrySet()) {
+                        if (e.getValue() == null) values.remove(e.getKey());
+                        else values.put(e.getKey(), e.getValue());
+                    }
+                }
+            }
+        }
     }
 
 }

@@ -74,8 +74,12 @@ public final class HydraEngine {
     private static final String NO_LOGIN_SERVICES =
             " redis adam6500 cisco oracle-listener s7-300 snmp vnc rsh rpcap ";
 
+    // Login may contain spaces; hydra separates the fields with runs of
+    // spaces. Password is taken verbatim (no trim).
     private static final Pattern CREDENTIAL =
-            Pattern.compile("\\[\\d+\\]\\[(\\S+)\\]\\s+host:\\s*(\\S+)\\s+login:\\s*(\\S*)\\s+password:\\s*(.*)");
+            Pattern.compile("\\[\\d+\\]\\[(\\S+)\\]\\s+host:\\s*(\\S+)\\s+login:\\s{0,3}(.*?)\\s{2,}password: ?(.*)");
+    private static final Pattern CREDENTIAL_FALLBACK =
+            Pattern.compile("\\[\\d+\\]\\[(\\S+)\\]\\s+host:\\s*(\\S+)\\s+login:\\s*(\\S*)\\s+password: ?(.*)");
 
     private static final Pattern PROGRESS =
             Pattern.compile("\\[STATUS\\].*\\b(\\d+)\\s*of\\s*(\\d+)\\b");
@@ -112,11 +116,15 @@ public final class HydraEngine {
 
     public synchronized void start(Spec spec) {
         if (state == State.RUNNING) return;
+        if (!isValidSpec(spec)) {
+            setState(State.ERROR, "Invalid service, target or port");
+            return;
+        }
         credentials.clear();
         openTranscript(spec);
 
         String cmd = buildCommand(spec);
-        appendTranscript("$ " + cmd);
+        appendTranscript("$ " + redactForTranscript(cmd));
         setState(State.RUNNING, "Starting hydra");
 
         process = new AdvancedProcess(activity, context, cmd, true) {
@@ -177,22 +185,24 @@ public final class HydraEngine {
             cmd.append("-P ").append(spec.passwordWordlist).append(' ');
         }
 
-        cmd.append(spec.service).append("://").append(spec.target);
-        if (notEmpty(spec.port)) cmd.append(':').append(spec.port);
+        String url = spec.service + "://" + spec.target
+                + (notEmpty(spec.port) ? ":" + spec.port.trim() : "");
+        cmd.append(shellQuote(url));
         return cmd.toString();
     }
 
     private void handleLine(String rawLine) {
         if (rawLine == null) return;
-        appendTranscript(rawLine);
+        appendTranscript(redactForTranscript(rawLine));
         listener.onLine(rawLine);
 
         Matcher m = CREDENTIAL.matcher(rawLine);
+        if (!m.find()) m = CREDENTIAL_FALLBACK.matcher(rawLine);
         if (m.find()) {
             String service = m.group(1);
             String host = m.group(2);
             String login = m.group(3);
-            String password = m.group(4) == null ? "" : m.group(4).trim();
+            String password = m.group(4) == null ? "" : m.group(4);
             Credential cred = new Credential(host, "", login, password, service);
             credentials.add(cred);
             listener.onCredentialFound(cred);
@@ -211,7 +221,9 @@ public final class HydraEngine {
 
     private void openTranscript(Spec spec) {
         try {
-            File dir = new File(core.getShareRoot(), "hydra");
+            // Private app storage, not shared /sdcard/Stryker: transcripts
+            // contain the tried/found credentials.
+            File dir = new File(context.getFilesDir(), "hydra");
             dir.mkdirs();
             String ts = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
             String safeTarget = spec.target.replaceAll("[^A-Za-z0-9._-]", "_");
@@ -246,6 +258,30 @@ public final class HydraEngine {
         state = newState;
         if (activity != null) activity.runOnUiThread(() -> listener.onState(newState, reason));
         else listener.onState(newState, reason);
+    }
+
+    /** Transcript copy only; the UI still receives the raw line. */
+    private static String redactForTranscript(String line) {
+        String out = line.replaceAll(
+                "(\\s-p\\s+)('[^']*'|\"[^\"]*\"|\\S+)", "$1***");
+        out = out.replaceAll("(?i)(password:\\s*).+", "$1***");
+        return out;
+    }
+
+    private static boolean isValidSpec(Spec spec) {
+        if (spec == null || spec.service == null
+                || !spec.service.matches("[A-Za-z][A-Za-z0-9+.-]*")) return false;
+        if (spec.target == null || spec.target.isEmpty()
+                || spec.target.matches(".*[\\s\\p{Cntrl}].*")) return false;
+        if (notEmpty(spec.port)) {
+            try {
+                int p = Integer.parseInt(spec.port.trim());
+                if (p < 1 || p > 65535) return false;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean notEmpty(String s) {

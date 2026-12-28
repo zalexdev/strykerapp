@@ -440,7 +440,8 @@ public class LoggerFragment extends Fragment {
 
     private File exportToShare(LogFilter snapshot) {
         File out = com.zalexdev.stryker.utils.Exports.fresh(
-                context.getFilesDir(), EXPORT_PREFIX, EXPORT_SUFFIX);
+                new File(context.getFilesDir(), "exports"),
+                EXPORT_PREFIX, EXPORT_SUFFIX);
         if (store.export(out, snapshot) < 0) return null;
         File shareDir = new File(core.getShareRoot());
         if (!shareDir.isDirectory() && !shareDir.mkdirs()) return out;

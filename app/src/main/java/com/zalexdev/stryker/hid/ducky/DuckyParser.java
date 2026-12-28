@@ -10,6 +10,11 @@ import java.util.Map;
 
 public final class DuckyParser {
 
+    // A shared/imported payload is validated on open, so expansion must be
+    // bounded before REPEAT can allocate unbounded steps (OOM/ANR).
+    static final int MAX_STEPS = 100_000;
+    static final int MAX_SOURCE_CHARS = 4_000_000;
+
     private static final String WINHI_PS_PREFIX =
             "$id=@(gwmi Win32_PnPEntity|?{$_.DeviceID -match 'VID_1D50.PID_601[89]'}|"
           + "%{[regex]::Match($_.Caption,'COM\\d+').Value}|?{$_})[0]; "
@@ -58,8 +63,11 @@ public final class DuckyParser {
           + "Start-Sleep -Milliseconds $I}";
 
     public Program parse(@NonNull String source) throws DuckyParseException {
+        if (source.length() > MAX_SOURCE_CHARS) {
+            throw new DuckyParseException(1, "Payload too large");
+        }
         String[] rawLines = source.split("\\R", -1);
-        List<Step> steps = new ArrayList<>(rawLines.length);
+        List<Step> steps = new ArrayList<>(Math.min(rawLines.length, 1024));
         Map<String, String> defines = new HashMap<>();
         long defaultDelay = 0;
         long defaultCharDelay = 0;
@@ -67,6 +75,9 @@ public final class DuckyParser {
 
         int i = 0;
         while (i < rawLines.length) {
+            if (steps.size() > MAX_STEPS) {
+                throw new DuckyParseException(i + 1, "Too many steps");
+            }
             int lineNo = i + 1;
             String raw = rawLines[i++];
             String line = raw.trim();
@@ -134,6 +145,15 @@ public final class DuckyParser {
                         continue;
                     }
                     int n = parseInt(body, lineNo);
+                    if (n < 0) {
+                        throw new DuckyParseException(lineNo,
+                                "REPEAT count must not be negative");
+                    }
+                    long added = (long) n * (defaultDelay > 0 ? 2 : 1);
+                    if (steps.size() + added > MAX_STEPS) {
+                        throw new DuckyParseException(lineNo,
+                                "REPEAT would expand past " + MAX_STEPS + " steps");
+                    }
                     if (previous == null) {
                         throw new DuckyParseException(lineNo,
                                 "REPEAT without a preceding step");
@@ -337,7 +357,14 @@ public final class DuckyParser {
     }
 
     private long parseMillis(String body, int line) throws DuckyParseException {
-        try { return Long.parseLong(body.trim()); }
+        try {
+            long v = Long.parseLong(body.trim());
+            if (v < 0) {
+                throw new DuckyParseException(line,
+                        "Milliseconds must not be negative, got '" + body + "'");
+            }
+            return v;
+        }
         catch (NumberFormatException e) {
             throw new DuckyParseException(line, "Expected integer milliseconds, got '" + body + "'");
         }

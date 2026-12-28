@@ -42,7 +42,13 @@ class NetworkConnection(private val sourceUrl: String) :
   private fun openHttpConnection(): HttpURLConnection {
     val arch = SetupHelper.determineArchName()
 
-    return URL("$sourceUrl/boot/$arch.zip").openConnection() as HttpURLConnection
+    // The bootstrap zip becomes the terminal rootfs; never fetch it
+    // over cleartext or a non-HTTP scheme.
+    val url = URL("$sourceUrl/boot/$arch.zip")
+    if (!"https".equals(url.protocol, ignoreCase = true)) {
+      throw IOException("Bootstrap source must use HTTPS: $sourceUrl")
+    }
+    return url.openConnection() as HttpURLConnection
   }
 }
 

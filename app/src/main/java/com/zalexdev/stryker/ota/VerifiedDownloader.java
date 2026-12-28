@@ -49,7 +49,17 @@ public final class VerifiedDownloader {
         if (url == null || !url.startsWith("https://")) {
             return Result.fail("Refusing non-HTTPS URL");
         }
+        // Integrity is mandatory, not optional: without a well-formed
+        // SHA-256 there is nothing to verify a kernel/rootfs/APK against.
+        if (!isSha256Hex(expectedSha256)) {
+            return Result.fail("Refusing download without a valid SHA-256 checksum");
+        }
         File part = new File(dest.getAbsolutePath() + ".part");
+        if (isSymlink(part)) {
+            // A planted .part symlink would redirect the download (and the
+            // resume rehash) through it; start clean instead.
+            deleteQuietly(part);
+        }
         String lastError = "Download failed";
         for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
             try {
@@ -178,8 +188,7 @@ public final class VerifiedDownloader {
                 return Result.fail("Empty download");
             }
             String actualSha = toHex(digest.digest());
-            if (expectedSha256 != null && !expectedSha256.isEmpty()
-                    && !expectedSha256.equalsIgnoreCase(actualSha)) {
+            if (!expectedSha256.equalsIgnoreCase(actualSha)) {
                 deleteQuietly(part);
                 return Result.fail("Checksum mismatch");
             }
@@ -197,6 +206,26 @@ public final class VerifiedDownloader {
             return Result.ok(actualSha);
         } finally {
             response.close();
+        }
+    }
+
+    static boolean isSha256Hex(String value) {
+        if (value == null || value.length() != 64) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
+    private static boolean isSymlink(File file) {
+        try {
+            return android.system.OsConstants.S_ISLNK(
+                    android.system.Os.lstat(file.getAbsolutePath()).st_mode);
+        } catch (Exception e) {
+            return false;
         }
     }
 

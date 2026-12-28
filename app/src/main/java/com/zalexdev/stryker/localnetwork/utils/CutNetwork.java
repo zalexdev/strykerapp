@@ -3,6 +3,7 @@ package com.zalexdev.stryker.localnetwork.utils;
 import android.annotation.SuppressLint;
 import android.os.AsyncTask;
 
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.utils.Core;
 
 import java.io.BufferedReader;
@@ -52,16 +53,16 @@ public class CutNetwork extends AsyncTask<Void, Void, Void> {
             InputStream stdout = process.getInputStream();
             if (type == 0) {
                 core.getLogger().writeLine("Cutting network connection to " + target + " from " + gateway,1);
-                stdin.write((Core.EXECUTE + " 'python3 /CORE/MegaCut/megacut.py " + target + " " + gateway + " -k'" + '\n').getBytes());
+                stdin.write((Core.EXECUTE + " " + Apt.shellQuote("python3 /CORE/MegaCut/megacut.py " + Apt.shellQuote(target) + " " + Apt.shellQuote(gateway) + " -k") + '\n').getBytes());
             } else if (type == 1) {
                 core.getLogger().writeLine("HARD cutting network connection to " + target + " from " + gateway,1);
-                stdin.write((Core.EXECUTE + " 'python3 /CORE/MegaCut/megacut.py " + target + " " + gateway + " -m'" + '\n').getBytes());
+                stdin.write((Core.EXECUTE + " " + Apt.shellQuote("python3 /CORE/MegaCut/megacut.py " + Apt.shellQuote(target) + " " + Apt.shellQuote(gateway) + " -m") + '\n').getBytes());
             } else if (type == 2) {
                 core.getLogger().writeLine("Cutting network connection (20s) to " + target + " from " + gateway,1);
-                stdin.write((Core.EXECUTE + " 'python3 /CORE/MegaCut/megacut.py " + target + " " + gateway + " -b'" + '\n').getBytes());
+                stdin.write((Core.EXECUTE + " " + Apt.shellQuote("python3 /CORE/MegaCut/megacut.py " + Apt.shellQuote(target) + " " + Apt.shellQuote(gateway) + " -b") + '\n').getBytes());
             } else if (type == 3) {
                 core.getLogger().writeLine("Enabling connection to " + target + " from " + gateway,1);
-                stdin.write((Core.EXECUTE + " 'python3 /CORE/MegaCut/megacut.py " + target + " " + gateway + " -r'" + '\n').getBytes());
+                stdin.write((Core.EXECUTE + " " + Apt.shellQuote("python3 /CORE/MegaCut/megacut.py " + Apt.shellQuote(target) + " " + Apt.shellQuote(gateway) + " -r") + '\n').getBytes());
             }
 
             stdin.write(("\n").getBytes());

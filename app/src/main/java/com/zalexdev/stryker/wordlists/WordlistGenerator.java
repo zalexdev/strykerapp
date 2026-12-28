@@ -20,6 +20,10 @@ public class WordlistGenerator {
     }
 
     public static final long DEFAULT_LIMIT = 5_000_000L;
+    // Bounds so a typed length/pad cannot freeze the UI or OOM in estimate()
+    // or generation; far above any usable password length (WPA max 63).
+    static final int MAX_LENGTH = 1024;
+    static final int MAX_PAD = 64;
 
     public static class Preset {
         public final String id;
@@ -144,9 +148,14 @@ public class WordlistGenerator {
         switch (spec.mode) {
             case CHARSET: {
                 if (spec.charset == null || spec.charset.isEmpty()) return 0;
+                int min = Math.max(0, spec.minLength);
+                int max = Math.min(spec.maxLength, MAX_LENGTH);
+                if (max < min) return 0;
+                // Bail before pow(): base^999999 is a huge BigInteger.
+                if (spec.charset.length() > 1 && max > 64) return spec.limit;
                 BigInteger base = BigInteger.valueOf(spec.charset.length());
                 BigInteger total = BigInteger.ZERO;
-                for (int len = spec.minLength; len <= spec.maxLength; len++) {
+                for (int len = min; len <= max; len++) {
                     total = total.add(base.pow(len));
                     if (total.bitLength() > 62) return spec.limit;
                 }
@@ -163,7 +172,10 @@ public class WordlistGenerator {
                 return Math.min(total.longValue(), spec.limit);
             }
             case NUMERIC:
-                return Math.min(Math.max(0, spec.to - spec.from + 1), spec.limit);
+                if (spec.to < spec.from) return 0;
+                long span = spec.to - spec.from;
+                if (span < 0 || span >= spec.limit) return spec.limit;
+                return Math.min(span + 1, spec.limit);
             default:
                 return -1;
         }
@@ -194,13 +206,19 @@ public class WordlistGenerator {
 
     private static long charset(BufferedWriter w, Spec spec, Progress p, long estimated)
             throws IOException {
+        if (spec.charset == null || spec.charset.isEmpty()) return 0;
         char[] alphabet = spec.charset.toCharArray();
         long written = 0;
-        for (int len = spec.minLength; len <= spec.maxLength; len++) {
+        long iterations = 0;
+        long iterationCap = Math.max(10_000_000L, spec.limit * 4);
+        int min = Math.max(0, spec.minLength);
+        int max = Math.min(spec.maxLength, MAX_LENGTH);
+        for (int len = min; len <= max; len++) {
             int[] idx = new int[len];
             char[] buf = new char[len];
             while (true) {
-                if (cancelled(p) || written >= spec.limit) return written;
+                if (cancelled(p) || written >= spec.limit
+                        || ++iterations > iterationCap) return written;
                 for (int i = 0; i < len; i++) buf[i] = alphabet[idx[i]];
                 String candidate = new String(buf);
                 if (accept(candidate, spec)) {
@@ -228,8 +246,11 @@ public class WordlistGenerator {
         int[] idx = new int[len];
         char[] buf = new char[len];
         long written = 0;
+        long iterations = 0;
+        long iterationCap = Math.max(10_000_000L, spec.limit * 4);
         while (true) {
-            if (cancelled(p) || written >= spec.limit) return written;
+            if (cancelled(p) || written >= spec.limit
+                    || ++iterations > iterationCap) return written;
             for (int i = 0; i < len; i++) buf[i] = slots.get(i).charAt(idx[i]);
             String candidate = new String(buf);
             if (accept(candidate, spec)) {
@@ -250,9 +271,13 @@ public class WordlistGenerator {
     private static long numeric(BufferedWriter w, Spec spec, Progress p, long estimated)
             throws IOException {
         long written = 0;
-        String format = spec.pad > 0 ? "%0" + spec.pad + "d" : "%d";
+        int pad = Math.min(Math.max(spec.pad, 0), MAX_PAD);
+        String format = pad > 0 ? "%0" + pad + "d" : "%d";
+        long iterations = 0;
+        long iterationCap = Math.max(10_000_000L, spec.limit * 4);
         for (long v = spec.from; v <= spec.to; v++) {
-            if (cancelled(p) || written >= spec.limit) return written;
+            if (cancelled(p) || written >= spec.limit
+                    || ++iterations > iterationCap) return written;
             String candidate = String.format(Locale.US, format, v);
             if (accept(candidate, spec)) {
                 w.write(candidate);
@@ -260,6 +285,7 @@ public class WordlistGenerator {
                 written++;
                 report(p, written, estimated);
             }
+            if (v == spec.to) break; // avoid v++ overflow at Long.MAX_VALUE
         }
         return written;
     }
@@ -324,7 +350,7 @@ public class WordlistGenerator {
     static List<String> parseMask(String mask) {
         List<String> slots = new ArrayList<>();
         if (mask == null) return slots;
-        for (int i = 0; i < mask.length(); i++) {
+        for (int i = 0; i < mask.length() && slots.size() < MAX_LENGTH; i++) {
             char c = mask.charAt(i);
             if (c == '?' && i + 1 < mask.length()) {
                 char kind = mask.charAt(++i);

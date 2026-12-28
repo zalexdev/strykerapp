@@ -131,9 +131,21 @@ public class HandshakeStorage extends Fragment {
             File dest = new File(captureDir());
             dest.mkdirs();
             for (Uri uri : uris) {
-                String name = displayName(uri);
-                if (!looksLikeCapture(name)) { skipped++; continue; }
-                if (copyInto(uri, new File(dest, uniqueName(dest, name)))) copied++;
+                String name = safeBaseName(displayName(uri));
+                if (name == null || !looksLikeCapture(name)) { skipped++; continue; }
+                File target = new File(dest, uniqueName(dest, name));
+                try {
+                    // DISPLAY_NAME is provider-controlled; never let it
+                    // resolve outside the capture directory.
+                    if (!dest.getCanonicalFile().equals(target.getCanonicalFile().getParentFile())) {
+                        skipped++;
+                        continue;
+                    }
+                } catch (IOException e) {
+                    skipped++;
+                    continue;
+                }
+                if (copyInto(uri, target)) copied++;
                 else skipped++;
             }
             final int ok = copied, bad = skipped;
@@ -145,6 +157,17 @@ public class HandshakeStorage extends Fragment {
                 reload();
             });
         }, "hs-import").start();
+    }
+
+    /** Final path segment only; null for empty / "." / ".." names. */
+    private static String safeBaseName(String name) {
+        if (name == null) return null;
+        String base = name.replace('\\', '/');
+        int slash = base.lastIndexOf('/');
+        if (slash >= 0) base = base.substring(slash + 1);
+        base = base.trim();
+        if (base.isEmpty() || base.equals(".") || base.equals("..")) return null;
+        return base;
     }
 
     private static boolean looksLikeCapture(String name) {
@@ -209,8 +232,13 @@ public class HandshakeStorage extends Fragment {
                 if (!f.isFile() || f.length() == 0) continue;
                 if (!looksLikeCapture(f.getName())) continue;
                 try {
+                    // Skip symlinks escaping the capture dir: sharing one
+                    // would grant the receiver read access to its target.
+                    File canonical = f.getCanonicalFile();
+                    File canonicalDir = dir.getCanonicalFile();
+                    if (!canonicalDir.equals(canonical.getParentFile())) continue;
                     uris.add(FileProvider.getUriForFile(
-                            context, context.getPackageName() + ".provider", f));
+                            context, context.getPackageName() + ".provider", canonical));
                 } catch (Exception e) {
                     StrykerLog.w("HandshakeStorage", "cannot share " + f.getName(), e);
                 }

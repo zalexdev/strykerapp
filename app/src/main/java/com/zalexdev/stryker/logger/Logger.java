@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.util.Log;
 
 import com.zalexdev.stryker.BuildConfig;
+import com.zalexdev.stryker.engine.Apt;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -84,7 +85,7 @@ public class Logger {
         @SuppressLint("SdCardPath") String path = "/data/data/com.zalexdev.stryker/files/reports/";
         File folder = new File(path);
         folder.mkdirs();
-        String filename = ip + sdf.format(new Date()) + ".txt";
+        String filename = ip.replaceAll("[^A-Za-z0-9._-]", "_") + sdf.format(new Date()) + ".txt";
         File file = new File(folder, filename);
         try {
             file.createNewFile();
@@ -99,7 +100,7 @@ public class Logger {
             editor.flush();
             fOut.flush();
             editor.close();
-            customCommand("su -c 'cp " + path + filename + " /sdcard/Stryker/reports/'");
+            customCommand("su -c " + Apt.shellQuote("cp " + Apt.shellQuote(path + filename) + " " + Apt.shellQuote("/sdcard/Stryker/reports/")));
         } catch (IOException e) {
             e.printStackTrace();
         }

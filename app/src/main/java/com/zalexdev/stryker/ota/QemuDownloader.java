@@ -34,11 +34,23 @@ public final class QemuDownloader {
             RemoteManifest.RootlessAssets r = manifest.rootless;
             return new Bundle(r.qemu, r.kernel, r.initrd, r.libslirp, r.rootfs);
         }
+        // Pinned hashes/sizes for the fallback URLs, so a manifest outage
+        // does not downgrade kernel/rootfs downloads to unverified.
         return new Bundle(
-                new RemoteManifest.Asset(StrykerEndpoints.FALLBACK_ROOTLESS_QEMU, "", 0),
-                new RemoteManifest.Asset(StrykerEndpoints.FALLBACK_ROOTLESS_KERNEL, "", 0),
-                new RemoteManifest.Asset(StrykerEndpoints.FALLBACK_ROOTLESS_INITRD, "", 0),
-                new RemoteManifest.Asset(StrykerEndpoints.FALLBACK_ROOTLESS_LIBSLIRP, "", 0),
-                new RemoteManifest.Asset(StrykerEndpoints.FALLBACK_ROOTLESS_ROOTFS, "", 0));
+                new RemoteManifest.Asset(StrykerEndpoints.FALLBACK_ROOTLESS_QEMU,
+                        "2a87f531371b3f8d45141d48632e0dbe2c3d968fbcb385ba105d671479fb8c99",
+                        43800304L),
+                new RemoteManifest.Asset(StrykerEndpoints.FALLBACK_ROOTLESS_KERNEL,
+                        "cbe59a02e7ea979a150661032440c94e2c4db0b735af2416e11ae5cac15a58e4",
+                        37605312L),
+                new RemoteManifest.Asset(StrykerEndpoints.FALLBACK_ROOTLESS_INITRD,
+                        "655f3ef013e7818e9ee874cf3b44a4c0bdc8a586c986cf237cb74c41862dfd02",
+                        38301815L),
+                new RemoteManifest.Asset(StrykerEndpoints.FALLBACK_ROOTLESS_LIBSLIRP,
+                        "226372426fda32c9fccd8e831d0901a86bfff3c3e6f7a60336d6dde149f756c4",
+                        1145496L),
+                new RemoteManifest.Asset(StrykerEndpoints.FALLBACK_ROOTLESS_ROOTFS,
+                        "f80c2b1e2433c3036aa745da2a5935cf5dd61b65b17bbeabae87b49bd68a12ef",
+                        427974567L));
     }
 }

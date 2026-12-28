@@ -103,16 +103,18 @@ public class HashCracker {
                             return;
                         }
                         if (batch == poison) return;
+                        long hashed = 0;
                         for (String candidate : batch) {
                             if (cancelled.get() || remaining.isEmpty()) break;
                             String digest = digester.hash(salted(candidate, salt, saltMode));
+                            hashed++;
                             if (remaining.contains(digest)) {
                                 remaining.remove(digest);
                                 found.put(digest, candidate);
                                 listener.onFound(digest, candidate);
                             }
                         }
-                        tried.addAndGet(batch.size());
+                        tried.addAndGet(hashed);
                     }
                 }, "hashcrack-worker-" + i);
                 worker.setPriority(Thread.NORM_PRIORITY - 1);

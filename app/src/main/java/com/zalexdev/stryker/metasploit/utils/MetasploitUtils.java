@@ -14,7 +14,6 @@ import com.zalexdev.stryker.logger.Logger;
 import com.zalexdev.stryker.utils.Core;
 
 import java.util.ArrayList;
-import java.util.Locale;
 import java.util.regex.Pattern;
 
 public class MetasploitUtils {
@@ -180,22 +179,34 @@ public class MetasploitUtils {
         for (String s : opts) {
             s = s.trim().replaceAll("\\s{2,}", ";");
             String[] spl = s.split(";");
-            if (spl.length > 0 && Pattern.matches("[a-zA-Z]+", spl[0])
-                    && spl[0].equals(spl[0].toUpperCase(Locale.ENGLISH))) {
+            // Option names are not all-uppercase letters: SMBUser,
+            // SSLVersion, HTTP::uri, ... Columns are
+            // Name / Current Setting / Required / Description, with the
+            // setting column collapsing away when empty; a description
+            // containing a double space yields extra fields to rejoin.
+            if (spl.length >= 2 && Pattern.matches("[A-Za-z][A-Za-z0-9_:]*", spl[0])
+                    && !spl[0].equals("Name")) {
                 Argument argument = new Argument();
-                if (spl.length == 4) {
-                    argument.setName(spl[0].trim());
+                argument.setName(spl[0].trim());
+                String required;
+                if (spl.length >= 4) {
                     argument.setValue(spl[1].trim());
-                    argument.setDescription(spl[3].trim());
+                    required = spl[2].trim();
+                    StringBuilder desc = new StringBuilder();
+                    for (int i = 3; i < spl.length; i++) {
+                        if (desc.length() > 0) desc.append("  ");
+                        desc.append(spl[i].trim());
+                    }
+                    argument.setDescription(desc.toString());
                 } else if (spl.length == 3) {
-                    argument.setName(spl[0].trim());
+                    required = spl[1].trim();
                     argument.setDescription(spl[2].trim());
-                } else if (spl.length == 2) {
-                    argument.setName(spl[0].trim());
                 } else {
-                    continue;
+                    required = spl[1].trim();
                 }
-                argument.setRequired(s.contains(context.getResources().getString(R.string.yes)));
+                argument.setRequired(required.equalsIgnoreCase("yes")
+                        || required.equalsIgnoreCase(
+                                context.getResources().getString(R.string.yes)));
                 args.add(argument);
             }
         }

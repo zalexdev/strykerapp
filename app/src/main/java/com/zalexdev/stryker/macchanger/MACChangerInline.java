@@ -17,6 +17,7 @@ import androidx.core.view.WindowCompat;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.zalexdev.stryker.R;
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.utils.AdvancedProcess;
 import com.zalexdev.stryker.utils.Core;
 import com.zalexdev.stryker.utils.SimpleProcess;
@@ -36,6 +37,11 @@ public class MACChangerInline extends AppCompatActivity {
         setContentView(R.layout.activity_macchanger_inline);
         CharSequence mac = getIntent().getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
         core = new Core(this);
+        if (mac == null) {
+            core.toaster("No valid MAC Address found!");
+            finish();
+            return;
+        }
 
         Matcher m = Pattern.compile("(([0-9A-f]{2}:){5}[0-9A-f]{2})").matcher(mac);
         if (m.find()) {
@@ -52,8 +58,13 @@ public class MACChangerInline extends AppCompatActivity {
         View exit = findViewById(R.id.exit);
         if (exit != null) exit.setOnClickListener(v -> finish());
         String iface = core.getString("wlan_wifi");
+        if (!Core.isValidInterfaceName(iface)) {
+            core.toaster("No valid WiFi interface configured!");
+            finish();
+            return;
+        }
 
-        new SimpleProcess(this, "ip addr show " + iface + " | sed -n \"s/.*link\\/ether \\(\\([0-9A-f]\\{2\\}:\\)\\{5\\}[0-9A-f]\\{2\\}\\).*/\\1/p\"", false) {
+        new SimpleProcess(this, "ip addr show " + Apt.shellQuote(iface) + " | sed -n \"s/.*link\\/ether \\(\\([0-9A-f]\\{2\\}:\\)\\{5\\}[0-9A-f]\\{2\\}\\).*/\\1/p\"", false) {
             @Override
             public void onFinished(ArrayList<String> outputList) {
                 if (outputList.size() > 0) {
@@ -63,11 +74,19 @@ public class MACChangerInline extends AppCompatActivity {
         };
         new_mac.setText(mac);
         String finalMac = mac.toString();
+        // Exported PROCESS_TEXT entry point: never change the MAC (root,
+        // WiFi down/up) on another app's say-so. Require an explicit tap.
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Change device MAC?")
+                .setMessage("Set " + iface + " to " + finalMac
+                        + "? WiFi will disconnect briefly.")
+                .setNegativeButton(android.R.string.cancel, (d, w) -> finish())
+                .setPositiveButton("Change MAC", (d, w) -> {
         if (Build.VERSION.SDK_INT != Build.VERSION_CODES.R) {
             new AdvancedProcess(this, this, "/data/data/com.zalexdev.stryker/files/changemac "
-                    + iface
+                    + Apt.shellQuote(iface)
                     + " "
-                    + finalMac, false) {
+                    + Apt.shellQuote(finalMac), false) {
 
                 @Override
                 public void onFinished(ArrayList<String> outputList) {
@@ -77,7 +96,7 @@ public class MACChangerInline extends AppCompatActivity {
                             long end = System.currentTimeMillis() + 10000;
                             while (System.currentTimeMillis() < end) {
                                 if (isNetworkAvailable()) {
-                                    String macOnUp = core.customCommand("ip addr show " + iface + " | sed -n \"s/.*link\\/ether \\(\\([0-9A-f]\\{2\\}:\\)\\{5\\}[0-9A-f]\\{2\\}\\).*/\\1/p\"").get(0);
+                                    String macOnUp = core.customCommand("ip addr show " + Apt.shellQuote(iface) + " | sed -n \"s/.*link\\/ether \\(\\([0-9A-f]\\{2\\}:\\)\\{5\\}[0-9A-f]\\{2\\}\\).*/\\1/p\"").get(0);
                                     activity.runOnUiThread(() -> {
                                         if (!finalMac.equalsIgnoreCase(macOnUp)) {
                                             View view = getLayoutInflater().inflate(R.layout.fragment_macchanger_a12_dialog, null);
@@ -135,8 +154,9 @@ public class MACChangerInline extends AppCompatActivity {
             };
         } else {
             new Thread(() -> {
-                core.customCommand("ip link set " + iface + " down", true);
-                new SimpleProcess(this, "macchanger " + iface + " -m " + finalMac, true) {
+                core.customCommand("ip link set " + Apt.shellQuote(iface) + " down", true);
+                new SimpleProcess(this, "macchanger " + Apt.shellQuote(iface)
+                        + " -m " + Apt.shellQuote(finalMac), true) {
                     @Override
                     public void onFinished(ArrayList<String> outputList) {
                         if (Core.contains(outputList, "New MAC:")) {
@@ -144,12 +164,16 @@ public class MACChangerInline extends AppCompatActivity {
                         } else {
                             core.toaster("Failed to change MAC address.");
                         }
-                        new Thread(() -> core.customCommand("ip link set " + iface + " up")).start();
+                        new Thread(() -> core.customCommand(
+                                "ip link set " + Apt.shellQuote(iface) + " up")).start();
                         finish();
                     }
                 };
             }).start();
         }
+                })
+                .setCancelable(false)
+                .show();
     }
 
     private boolean isNetworkAvailable() {

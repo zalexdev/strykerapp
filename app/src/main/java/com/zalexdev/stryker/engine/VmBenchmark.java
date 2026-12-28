@@ -305,7 +305,7 @@ public final class VmBenchmark {
                 if (System.currentTimeMillis() >= deadline) { timedOut = true; break; }
                 int read;
                 try {
-                    read = session.reader.read(chunk);
+                    read = session.read(chunk);
                 } catch (SocketTimeoutException te) {
                     continue;
                 }

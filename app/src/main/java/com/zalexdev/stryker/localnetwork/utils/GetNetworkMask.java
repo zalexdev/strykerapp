@@ -6,6 +6,7 @@ import android.net.DhcpInfo;
 import android.net.wifi.WifiManager;
 import android.os.AsyncTask;
 
+import com.zalexdev.stryker.engine.Apt;
 import com.zalexdev.stryker.utils.Core;
 
 import java.io.BufferedReader;
@@ -46,7 +47,10 @@ public class GetNetworkMask extends AsyncTask<Void, String, String> {
             OutputStream stdin = process.getOutputStream();
             InputStream stderr = process.getErrorStream();
             InputStream stdout = process.getInputStream();
-            stdin.write(("ip route show | grep "+core.getString("wlan_scan") + '\n').getBytes());
+            String iface = core.getString("wlan_scan");
+            if (!Core.isValidInterfaceName(iface)) return gw;
+            stdin.write(("ip route show | grep -F -- " + Apt.shellQuote(iface)
+                    + '\n').getBytes());
             stdin.write(("\n").getBytes());
             stdin.flush();
             stdin.close();

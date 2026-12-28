@@ -384,6 +384,14 @@ public final class UmlEngine implements GuestEngine {
                 int port = Integer.parseInt(v);
                 if (port <= 1024 || port > 65535) continue;
                 if (port == RootlessPaths.GUEST_SSH_PORT || port == hostSshPort) continue;
+                // Never auto-mirror the unauthenticated guest agent
+                // (exec/term/pty) or VNC to host loopback: any local app
+                // with INTERNET could reach them. Explicit forwardPort()
+                // calls (e.g. the VNC toggle) are unaffected.
+                if (port == RootlessPaths.GUEST_EXEC_PORT
+                        || port == RootlessPaths.GUEST_TERM_PORT
+                        || port == RootlessPaths.GUEST_PTY_PORT
+                        || port == 5901) continue;
                 live.add(port);
             } catch (NumberFormatException ignored) {
             }

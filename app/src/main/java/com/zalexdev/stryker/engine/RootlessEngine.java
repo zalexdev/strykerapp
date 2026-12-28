@@ -60,7 +60,6 @@ public final class RootlessEngine implements GuestEngine {
     private volatile boolean stopRequested;
     private volatile QmpClient qmp;
 
-    private static final String NETDEV_ID = "net0";
     private volatile UsbPassthroughManager usb;
 
     public interface BootListener extends GuestEngine.BootListener {
@@ -833,7 +832,7 @@ public final class RootlessEngine implements GuestEngine {
 
 
     private static final String CORE_MARKER = "/CORE/PixieWps/pixie.py";
-    private static final String STAGED_CORE = ".stryker-guest-core.tar";
+    private static final String STAGED_CORE_PREFIX = ".stryker-guest-core-";
 
     private GuestEngine guestInUse() {
         GuestEngine up = Engines.running(app);
@@ -860,7 +859,10 @@ public final class RootlessEngine implements GuestEngine {
     }
 
     private java.io.File stageGuestCore(java.io.File shareDir) throws java.io.IOException {
-        java.io.File staged = new java.io.File(shareDir, STAGED_CORE);
+        // Random name in the shared directory: a predictable path could be
+        // pre-planted as a symlink or swapped before the guest unpacks it.
+        java.io.File staged = new java.io.File(shareDir,
+                SafeStaging.randomName(STAGED_CORE_PREFIX, ".tar"));
         GuestCorePackage.extractTo(app, staged);
         return staged;
     }
@@ -872,7 +874,7 @@ public final class RootlessEngine implements GuestEngine {
             if (shareDir == null) return false;
             java.io.File staged = stageGuestCore(shareDir);
             ArrayList<String> res = GuestExec.run(
-                    unpackAndVerify(active.guestSharePath() + "/" + STAGED_CORE));
+                    unpackAndVerify(active.guestSharePath() + "/" + staged.getName()));
             for (String l : res) {
                 if (l != null && l.trim().startsWith("__AGENT_BYTES__")) {
                     GuestExec.logToStore("guest core deployed, agent is "
@@ -907,7 +909,7 @@ public final class RootlessEngine implements GuestEngine {
 
         StringBuilder cmd = new StringBuilder();
         if (staged != null) {
-            cmd.append(unpackAndVerify("/sdcard/Stryker/" + STAGED_CORE)).append("; ");
+            cmd.append(unpackAndVerify("/sdcard/Stryker/" + staged.getName())).append("; ");
         }
         cmd.append("command -v socat >/dev/null 2>&1 || (export DEBIAN_FRONTEND=noninteractive; ")
            .append("apt-get install -y --no-install-recommends socat >/dev/null 2>&1); ")
@@ -1057,11 +1059,13 @@ public final class RootlessEngine implements GuestEngine {
 
     @Override
     public boolean forwardPort(int hostPort, int guestPort) {
-        QmpClient c = qmp;
-        if (c == null || !c.isConnected()) return false;
-        unforwardPort(hostPort);
-        return c.hostfwdAdd(NETDEV_ID + " tcp:" + RootlessPaths.HOST_LOOPBACK + ":"
-                + hostPort + "-:" + guestPort);
+        // Go through the SSH tunnel, which connects to 127.0.0.1 inside
+        // the guest, instead of slirp hostfwd, which connects to the
+        // guest's network address. Services that only listen on guest
+        // loopback (x11vnc runs with -localhost) refuse the slirp
+        // connection. This also matches UmlEngine.forwardPort().
+        if (!isRunning()) return false;
+        return GuestSsh.forwardLocalPort(hostPort, guestPort);
     }
 
     @Override
@@ -1071,9 +1075,7 @@ public final class RootlessEngine implements GuestEngine {
 
     @Override
     public boolean unforwardPort(int hostPort) {
-        QmpClient c = qmp;
-        if (c == null || !c.isConnected()) return false;
-        return c.hostfwdRemove(NETDEV_ID + " tcp:" + RootlessPaths.HOST_LOOPBACK + ":" + hostPort);
+        return GuestSsh.unforwardLocalPort(hostPort);
     }
 
 

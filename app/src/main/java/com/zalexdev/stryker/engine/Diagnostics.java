@@ -73,7 +73,8 @@ public final class Diagnostics {
     public static File collect(Context app) {
         try {
             File out = com.zalexdev.stryker.utils.Exports.fresh(
-                    app.getCacheDir(), "stryker-diagnostics", ".zip");
+                    new File(app.getCacheDir(), "diagnostics"),
+                    "stryker-diagnostics", ".zip");
             ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(out));
             try {
                 write(zip, "device.txt", deviceReport(app).getBytes(StandardCharsets.UTF_8));

@@ -35,6 +35,8 @@ final class UmlUsb implements GuestUsb {
 
     private final Map<Integer, Attached> attached = new LinkedHashMap<>();
 
+    private volatile String stagedScriptName = "usb-attach.sh";
+
     UmlUsb(Context context, UmlEngine engine) {
         this.app = context.getApplicationContext();
         this.engine = engine;
@@ -234,7 +236,10 @@ final class UmlUsb implements GuestUsb {
             GuestExec.logToStore("USB: no free loopback port for the USB/IP server");
             return false;
         }
-        String sockName = "stryker-usb-" + port;
+        // Random suffix: the abstract socket hands out the raw USB device
+        // descriptor, so its name must not be guessable by other apps
+        // racing the helper to connect first (peer UID is also checked).
+        String sockName = SafeStaging.randomName("stryker-usb-" + port + "-", "");
 
         AutoCloseable fdSocket;
         try {
@@ -316,10 +321,13 @@ final class UmlUsb implements GuestUsb {
     @Override
     public void detach(UsbDevice device) {
         Attached a;
+        boolean noneLeft;
         synchronized (this) {
             a = device == null ? null : attached.remove(device.getDeviceId());
+            noneLeft = attached.isEmpty();
         }
         release(a, device);
+        if (noneLeft) deleteStagedScript();
     }
 
     @Override
@@ -330,6 +338,17 @@ final class UmlUsb implements GuestUsb {
             attached.clear();
         }
         for (Map.Entry<Integer, Attached> e : all) release(e.getValue(), null);
+        deleteStagedScript();
+    }
+
+    /** Removes the staged usb-attach script once nothing needs it. */
+    private void deleteStagedScript() {
+        String name = stagedScriptName;
+        if (name == null || !name.startsWith("usb-attach-")) return;
+        File staged = new File(engine.shareDir(), name);
+        if (!staged.delete() && staged.exists()) {
+            StrykerLog.w(TAG, "could not delete staged script " + name);
+        }
     }
 
     private void release(Attached a, UsbDevice device) {
@@ -346,7 +365,7 @@ final class UmlUsb implements GuestUsb {
 
     private void detachInGuest(String vhciPort) {
         try {
-            GuestExec.run("bash /host/usb-attach.sh --detach " + vhciPort + " 2>&1");
+            GuestExec.run("bash /host/" + stagedScriptName + " --detach " + vhciPort + " 2>&1");
         } catch (Throwable t) {
             StrykerLog.w(TAG, "guest detach of port " + vhciPort + " failed", t);
         }
@@ -432,7 +451,7 @@ final class UmlUsb implements GuestUsb {
         if (!stageScript()) {
             return "usb-attach.sh: the script could not be placed in the share";
         }
-        StringBuilder cmd = new StringBuilder("bash /host/usb-attach.sh --connect ")
+        StringBuilder cmd = new StringBuilder("bash /host/" + stagedScriptName + " --connect ")
                 .append(GATEWAY).append(":").append(port);
         if (!speed.isEmpty()) cmd.append(" --speed ").append(speed);
         if (!devid.isEmpty()) cmd.append(" --devid ").append(devid);
@@ -442,17 +461,35 @@ final class UmlUsb implements GuestUsb {
     }
 
     private boolean stageScript() {
-        File target = new File(engine.shareDir(), "usb-attach.sh");
+        // Random name + O_EXCL create in the shared directory, so a planted
+        // symlink or swapped file is not what the guest executes as root.
+        String name = SafeStaging.randomName("usb-attach-", ".sh");
+        File target = new File(engine.shareDir(), name);
         try (InputStream in = app.getAssets().open("usb-attach.sh");
-             OutputStream out = new FileOutputStream(target)) {
+             OutputStream out = SafeStaging.createNew(target)) {
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, stripCr(buf, n));
         } catch (IOException e) {
             StrykerLog.w(TAG, "staging usb-attach.sh", e);
+            target.delete();
             return false;
         }
         target.setReadable(true, false);
+        stagedScriptName = name;
+        // The new script supersedes any earlier random-named copy, and
+        // stale copies from previous runs should not pile up in the share.
+        File[] stale = engine.shareDir().listFiles((dir, fileName) ->
+                fileName.startsWith("usb-attach-") && fileName.endsWith(".sh")
+                        && !fileName.equals(name));
+        if (stale != null) {
+            for (File f : stale) {
+                if (!f.delete() && f.exists()) {
+                    StrykerLog.w(TAG, "could not delete stale staged script "
+                            + f.getName());
+                }
+            }
+        }
         return true;
     }
 
@@ -464,11 +501,18 @@ final class UmlUsb implements GuestUsb {
         return w;
     }
 
-    private static String attachError(String out) {
+    private String attachError(String out) {
+        // The script prefixes messages with its own file name, which is
+        // the random staged name, not the asset name.
+        String[] prefixes = {stagedScriptName + ":", "usb-attach.sh:"};
         for (String line : out.split("\n")) {
-            if (line.contains("usb-attach.sh:") && !line.contains("device enumerated")
-                    && !line.contains("connected to") && !line.contains("attaching fd")) {
-                return line.substring(line.indexOf("usb-attach.sh:") + 14).trim();
+            if (line.contains("device enumerated") || line.contains("connected to")
+                    || line.contains("attaching fd")) {
+                continue;
+            }
+            for (String prefix : prefixes) {
+                int at = line.indexOf(prefix);
+                if (at >= 0) return line.substring(at + prefix.length()).trim();
             }
         }
         return out.trim().isEmpty() ? "the guest said nothing at all" : out.trim();

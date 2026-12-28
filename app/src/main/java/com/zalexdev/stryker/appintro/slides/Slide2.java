@@ -194,7 +194,19 @@ public class Slide2 extends Fragment implements IntroPage {
             core.customCommand("dumpsys deviceidle whitelist +com.zalexdev.stryker", true);
         }
 
-        core.putString("vnc_passwd", "stryker");
+        // Random per-install VNC password; never overwrite a user-set one,
+        // and replace the old known default if it is still stored.
+        String existingVncPasswd = core.getString("vnc_passwd");
+        if (existingVncPasswd == null || existingVncPasswd.isEmpty()
+                || "stryker".equals(existingVncPasswd)) {
+            String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+            java.security.SecureRandom random = new java.security.SecureRandom();
+            StringBuilder generated = new StringBuilder(8);
+            for (int i = 0; i < 8; i++) {
+                generated.append(alphabet.charAt(random.nextInt(alphabet.length())));
+            }
+            core.putString("vnc_passwd", generated.toString());
+        }
         String wlan = "wlan0";
         if (rooted) {
             ArrayList<String> interfaces = core.getInterfacesList();

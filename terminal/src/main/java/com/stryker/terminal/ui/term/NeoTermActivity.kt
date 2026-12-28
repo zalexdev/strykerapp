@@ -107,11 +107,25 @@ class NeoTermActivity : AppCompatActivity(), ServiceConnection, SharedPreference
   private fun wantsFreshSession(): Boolean =
     intent?.getBooleanExtra(EXTRA_NEW_SESSION, false) == true
 
+  // This activity is exported, so any app can ask for a new session.
+  // Cap + debounce externally-triggered sessions so they cannot pile
+  // up shells / hijack the UI; in-app new-session actions are unaffected.
+  private var lastExternalSessionAt = 0L
+
+  private fun allowExternalNewSession(): Boolean {
+    val now = System.currentTimeMillis()
+    if (now - lastExternalSessionAt < 1500) return false
+    if (::tabSwitcher.isInitialized && tabSwitcher.count >= 12) return false
+    lastExternalSessionAt = now
+    return true
+  }
+
   override fun onNewIntent(newIntent: Intent?) {
     super.onNewIntent(newIntent)
     setIntent(newIntent)
     if (newIntent?.getBooleanExtra(EXTRA_NEW_SESSION, false) != true) return
     if (termService == null) return
+    if (!allowExternalNewSession()) return
     addNewSession(null, false, createRevealAnimation())
   }
 
@@ -385,7 +399,9 @@ class NeoTermActivity : AppCompatActivity(), ServiceConnection, SharedPreference
         addXSession(session)
       }
 
-      if (intent?.action == Intent.ACTION_RUN || wantsFreshSession()) {
+      if ((intent?.action == Intent.ACTION_RUN || wantsFreshSession())
+        && allowExternalNewSession()
+      ) {
         addNewSession(
           null,
           false, createRevealAnimation(),

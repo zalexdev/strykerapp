@@ -32,9 +32,12 @@ apt-get install -y --no-install-recommends ca-certificates curl openssl xvfb \
     libgl1-mesa-dri libgl1 x11-xserver-utils x11-xkb-utils xinit procps || error
 
 echo "×Preparing the VNC password"
-PASS=stryker
+# Random per-install password, never printed (installer output is logged).
+# The app syncs its stored password over this after install finishes.
+PASS=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 8)
 
-[ ! -f /root/.vnc/passwd ] && echo "No previous VNC password found. Setting $PASS as default password!" && mkdir -p /root/.vnc && x11vnc -storepasswd $PASS /root/.vnc/passwd || echo "Previously generated password found. Keeping your old password!"
+[ ! -f /root/.vnc/passwd ] && echo "No previous VNC password found. Setting a random password!" && mkdir -p /root/.vnc && x11vnc -storepasswd "$PASS" /root/.vnc/passwd || echo "Previously generated password found. Keeping your old password!"
+unset PASS
 
 # /etc/machine-id is mandatory for dbus-daemon to start. dbus-uuidgen creates
 # one if missing; we copy it to /var/lib/dbus/machine-id too for older code.
@@ -149,7 +152,7 @@ dbus-run-session -- xfce4-session >/tmp/xfce.log 2>&1 &
 sleep 5
 
 x11vnc -xkb -noxrecord -noxfixes -noxdamage -display \$DISPLAY -forever -bg \
-    -rfbauth /root/.vnc/passwd -users root -rfbport \$PORT -noshm 2>/tmp/x11vnc.log
+    -localhost -rfbauth /root/.vnc/passwd -users root -rfbport \$PORT -noshm 2>/tmp/x11vnc.log
 echo \"[!] VNC server started at: localhost:\$PORT\"
 echo \"[!] If you see a dark screen with an X cursor: cat /tmp/xfce.log\"" > /usr/local/bin/vncserver-start || scripts_writing_error
 

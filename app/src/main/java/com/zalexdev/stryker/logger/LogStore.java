@@ -52,6 +52,26 @@ public final class LogStore {
 
     private static final Pattern MAC = Pattern.compile("((\\w{2}:){5}\\w{2})");
 
+    // Secrets must never land in the persistent, exportable log DB.
+    // Quoted or bare argument after password-taking flags.
+    private static final Pattern STOREPASSWD = Pattern.compile(
+            "(?i)(-storepasswd\\s+)('[^']*'|\"[^\"]*\"|\\S+)");
+    private static final Pattern VNCPASSWD_SETUP = Pattern.compile(
+            "(?i)(vncpasswd-setup\\s+)('[^']*'|\"[^\"]*\"|\\S+)");
+    // password= / passwd: / psk= / pin: / token= ... to end of value.
+    private static final Pattern KEY_VALUE_SECRET = Pattern.compile(
+            "(?i)\\b(password|passwd|psk|pin|token|api[_-]?key|secret)"
+                    + "(\\s*[:=]\\s*)('[^']*'|\"[^\"]*\"|.+)");
+    private static final Pattern BEARER = Pattern.compile(
+            "(?i)(Authorization\\s*:\\s*Bearer\\s+)\\S+");
+    // Hydra single-password flag; scoped to hydra lines so nmap/ssh -p
+    // (ports) stay readable.
+    private static final Pattern HYDRA_P = Pattern.compile(
+            "(\\s-p\\s+)('[^']*'|\"[^\"]*\"|\\S+)");
+    // WiFiHistory root-export fallback echoes CSV rows (SSID,pass,PIN,BSSID).
+    private static final Pattern SAVED_NETWORKS_ECHO = Pattern.compile(
+            "(?i)(echo\\s+)('[^']*'|\"[^\"]*\")(\\s*>>\\s*\\S*saved_networks\\.csv)");
+
     private static volatile LogStore INSTANCE;
 
     private final Context app;
@@ -132,11 +152,18 @@ public final class LogStore {
     }
 
     private static String mask(String line) {
-        Matcher m = MAC.matcher(line);
-        if (m.find()) {
-            return line.replaceAll("((\\w{2}:){5}\\w{2})", Matcher.quoteReplacement(Core.HIDDEN_MAC));
+        if (line == null) return null;
+        String out = MAC.matcher(line)
+                .replaceAll(Matcher.quoteReplacement(Core.HIDDEN_MAC));
+        out = STOREPASSWD.matcher(out).replaceAll("$1***");
+        out = VNCPASSWD_SETUP.matcher(out).replaceAll("$1***");
+        out = KEY_VALUE_SECRET.matcher(out).replaceAll("$1$2***");
+        out = BEARER.matcher(out).replaceAll("$1***");
+        out = SAVED_NETWORKS_ECHO.matcher(out).replaceAll("$1'***'$3");
+        if (out.toLowerCase(Locale.US).contains("hydra")) {
+            out = HYDRA_P.matcher(out).replaceAll("$1***");
         }
-        return line;
+        return out;
     }
 
     private void writerLoop() {
@@ -278,7 +305,9 @@ public final class LogStore {
                 out.add(new LogEntry(
                         c.getLong(0), c.getLong(1), c.getInt(2),
                         c.isNull(3) ? "" : c.getString(3),
-                        c.getString(4)));
+                        // Re-mask on read so rows stored before redaction
+                        // existed do not surface secrets in UI/share.
+                        mask(c.getString(4))));
             }
         } catch (Throwable t) {
             Log.w(TAG, "query failed", t);
@@ -365,7 +394,7 @@ public final class LogStore {
                 w.write("]");
                 if (!tool.isEmpty()) { w.write(" ["); w.write(tool); w.write("]"); }
                 w.write(" ");
-                w.write(c.getString(3));
+                w.write(mask(c.getString(3)));
                 w.write("\n");
                 n++;
             }

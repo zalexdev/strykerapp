@@ -23,7 +23,11 @@ public final class RemoteManifest {
         }
 
         public boolean isUsable() {
-            return url != null && url.startsWith("https://");
+            // HTTPS alone is not integrity: an asset without a well-formed
+            // SHA-256 is unusable, so callers fall back or fail closed
+            // instead of installing an unverified kernel/rootfs.
+            return url != null && url.startsWith("https://")
+                    && VerifiedDownloader.isSha256Hex(sha256);
         }
     }
 

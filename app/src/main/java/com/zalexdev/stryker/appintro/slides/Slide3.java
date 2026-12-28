@@ -207,10 +207,10 @@ public class Slide3 extends Fragment implements IntroPage {
                     } else {
                         log(LogLevel.WARN, "Stryker payload did not verify — /CORE tools may be missing");
                     }
-                    core.deleteFile("/sdcard/Stryker/exploits/");
+                    core.deleteFile("/sdcard/Stryker/exploits");
                     core.copyFile("/data/data/com.zalexdev.stryker/files/checker.py",
                             "/data/local/stryker/release/exploits/checker.py");
-                    core.copyFile("/data/local/stryker/release/exploits/", "/sdcard/Stryker/exploits");
+                    core.copyFile("/data/local/stryker/release/exploits", "/sdcard/Stryker/exploits");
                     core.chmodFolder("/data/data/com.zalexdev.stryker/files");
                     markStage(InstallStage.DEPLOYING_EXPLOITS, RowState.DONE);
                     log(LogLevel.SUCCESS, "Exploits deployed to /sdcard/Stryker/exploits");
@@ -357,7 +357,7 @@ public class Slide3 extends Fragment implements IntroPage {
 
     @SuppressLint("SdCardPath")
     private boolean clear() {
-        core.chmodFolder("/data/data/com.zalexdev.stryker/files/");
+        core.chmodFolder("/data/data/com.zalexdev.stryker/files");
         core.createFolder(core.getStorage() + "/Stryker/");
         core.createFolder("/data/local/stryker");
         boolean anyMount = !core.mountsUnder(Core.CHROOT_ROOT).isEmpty();

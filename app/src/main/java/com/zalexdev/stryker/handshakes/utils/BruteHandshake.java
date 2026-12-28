@@ -31,6 +31,9 @@ public class BruteHandshake {
     public enum State { RUNNING, FOUND, MISSED, FAILED, CANCELLED }
 
     private static final String RC_MARK = "__STRYKER_BRUTE_RC__";
+    // Per-job nonce so cracker output cannot fake the exit marker.
+    private final String rcMark = RC_MARK
+            + java.util.UUID.randomUUID().toString().replace("-", "") + ":";
     private static final String CHANNEL_ID = "BruteForce";
     private static final long PUBLISH_EVERY_MS = 400L;
 
@@ -38,7 +41,8 @@ public class BruteHandshake {
     private static final Pattern HOURS = Pattern.compile("\\d+ hours");
     private static final Pattern MINUTES = Pattern.compile("\\d+ minutes");
     private static final Pattern SECONDS = Pattern.compile("\\d+ seconds");
-    private static final Pattern KEY = Pattern.compile("\\[ (.*?)\\]");
+    // Greedy to the last " ]": a PSK may itself contain "]" and spaces.
+    private static final Pattern KEY = Pattern.compile("\\[ (.*) \\]");
 
     public final String key;
     public final String captureLabel;
@@ -229,7 +233,7 @@ public class BruteHandshake {
         OutputStream stdin = process.getOutputStream();
         stdin.write((Core.EXECUTE + "'" + Core.SHELL + "'\n").getBytes());
         stdin.write((cmd + "\n").getBytes());
-        stdin.write(("printf '\\n" + RC_MARK + "%s\\n' \"$?\"\n").getBytes());
+        stdin.write(("printf '\\n" + rcMark + "%s\\n' \"$?\"\n").getBytes());
         stdin.write("exit\nexit\n".getBytes());
         stdin.flush();
         stdin.close();
@@ -254,10 +258,10 @@ public class BruteHandshake {
         try (BufferedReader br = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
             String line;
             while (!cancelled && (line = br.readLine()) != null) {
-                if (line.startsWith(RC_MARK)) {
+                if (line.startsWith(rcMark)) {
                     finished = true;
                     try {
-                        exit = Integer.parseInt(line.substring(RC_MARK.length()).trim());
+                        exit = Integer.parseInt(line.substring(rcMark.length()).trim());
                     } catch (NumberFormatException ignored) {
                     }
                     break;
@@ -300,7 +304,7 @@ public class BruteHandshake {
         if (!line.contains("KEY FOUND! [ ")) return;
         Matcher matcher = KEY.matcher(line);
         if (matcher.find() && matcher.group(1) != null) {
-            psk = matcher.group(1).trim();
+            psk = matcher.group(1); // no trim: spaces can be part of the PSK
         }
     }
 
