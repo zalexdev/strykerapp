@@ -59,7 +59,6 @@ public final class RootlessEngine implements GuestEngine {
     private volatile boolean stopRequested;
     private volatile QmpClient qmp;
 
-    private static final String NETDEV_ID = "net0";
     private volatile UsbPassthroughManager usb;
 
     public interface BootListener extends GuestEngine.BootListener {
@@ -1020,11 +1019,13 @@ public final class RootlessEngine implements GuestEngine {
 
     @Override
     public boolean forwardPort(int hostPort, int guestPort) {
-        QmpClient c = qmp;
-        if (c == null || !c.isConnected()) return false;
-        unforwardPort(hostPort);
-        return c.hostfwdAdd(NETDEV_ID + " tcp:" + RootlessPaths.HOST_LOOPBACK + ":"
-                + hostPort + "-:" + guestPort);
+        // Go through the SSH tunnel, which connects to 127.0.0.1 inside
+        // the guest, instead of slirp hostfwd, which connects to the
+        // guest's network address. Services that only listen on guest
+        // loopback (x11vnc runs with -localhost) refuse the slirp
+        // connection. This also matches UmlEngine.forwardPort().
+        if (!isRunning()) return false;
+        return GuestSsh.forwardLocalPort(hostPort, guestPort);
     }
 
     @Override
@@ -1034,9 +1035,7 @@ public final class RootlessEngine implements GuestEngine {
 
     @Override
     public boolean unforwardPort(int hostPort) {
-        QmpClient c = qmp;
-        if (c == null || !c.isConnected()) return false;
-        return c.hostfwdRemove(NETDEV_ID + " tcp:" + RootlessPaths.HOST_LOOPBACK + ":" + hostPort);
+        return GuestSsh.unforwardLocalPort(hostPort);
     }
 
 

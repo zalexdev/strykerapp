@@ -77,7 +77,6 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.net.HttpURLConnection;
 import java.net.URI;
-import java.nio.file.Files;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -109,6 +108,8 @@ public class Core {
     /** True when the Keystore-backed store could not be opened and
      *  preferences are ephemeral rather than plaintext (see constructor). */
     public static volatile boolean encryptedPrefsUnavailable;
+    private static final java.util.concurrent.atomic.AtomicBoolean
+            encryptedPrefsWarningShown = new java.util.concurrent.atomic.AtomicBoolean();
     public Context context;
     public Process process;
     public MonitorManager monitorManager;
@@ -160,6 +161,15 @@ public class Core {
             preferences1 = new EphemeralPreferences();
         }}
         preferences = preferences1;
+        if (encryptedPrefsUnavailable
+                && encryptedPrefsWarningShown.compareAndSet(false, true)) {
+            // Tell the user once per process instead of silently losing
+            // every setting; still no plaintext fallback.
+            new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(context,
+                    "Secure storage is unavailable, so settings will not be "
+                            + "saved until the Android Keystore recovers.",
+                    Toast.LENGTH_LONG).show());
+        }
         logger = new Logger();
         monitorManager = new MonitorManager(this);
     }
@@ -1336,7 +1346,9 @@ public class Core {
 
     private static void deleteRecursively(File target) {
         if (target == null) return;
-        if (Files.isSymbolicLink(target.toPath())) {
+        // SafeStaging.isSymlink() uses Os.lstat (API 21+); Files.*
+        // needs API 26 and minSdk is 24 with no desugaring.
+        if (com.zalexdev.stryker.engine.SafeStaging.isSymlink(target)) {
             target.delete();
             return;
         }

@@ -65,9 +65,39 @@ public final class SafeStaging {
         try {
             FileDescriptor fd = Os.open(dest.getAbsolutePath(),
                     OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_EXCL, 0600);
-            return new FileOutputStream(fd);
+            return new FdOutputStream(fd);
         } catch (ErrnoException e) {
             throw new IOException("cannot create staging file " + dest + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * FileOutputStream over a raw descriptor. On Android the stream does
+     * not own the descriptor, so close() must release it explicitly or
+     * every staged file leaks one fd for the life of the process.
+     */
+    private static final class FdOutputStream extends FileOutputStream {
+        private final FileDescriptor fd;
+        private boolean closed;
+
+        FdOutputStream(FileDescriptor fd) {
+            super(fd);
+            this.fd = fd;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (closed) return;
+            closed = true;
+            try {
+                super.close();
+            } finally {
+                try {
+                    Os.close(fd);
+                } catch (ErrnoException ignored) {
+                    // Already closed by the stream on some runtimes.
+                }
+            }
         }
     }
 

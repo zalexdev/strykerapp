@@ -285,41 +285,74 @@ public class VNCFragment extends Fragment {
         // Random staging directory in the share + O_EXCL file creation
         // (stageAsset), so a planted symlink is not what the guest copies
         // in and runs as root.
+        // Sweep staging dirs left by earlier installs so the random
+        // names do not pile up in the share.
+        java.io.File[] stale = share.listFiles((dir, name) ->
+                name.startsWith(".stryker-vnc-"));
+        if (stale != null) {
+            for (java.io.File dir : stale) deleteStagingDir(dir);
+        }
         String stagingName = com.zalexdev.stryker.engine.SafeStaging.randomName(".stryker-vnc-", "");
         java.io.File staging = new java.io.File(share, stagingName);
         try {
             com.zalexdev.stryker.engine.SafeStaging.ensureRealDir(staging);
+            if (!stageAsset("install_xfce.sh", new java.io.File(staging, "install.sh"))) return false;
+            if (!stageAsset("uninstall_xfce.sh", new java.io.File(staging, "uninstall.sh"))) return false;
+            String from = guest.guestSharePath() + "/" + stagingName;
+            core.customChrootCommand("mkdir -p " + VNC_DIR + "; "
+                    + "cp -f " + from + "/install.sh " + VNC_DIR + "/install.sh; "
+                    + "cp -f " + from + "/uninstall.sh " + VNC_DIR + "/uninstall.sh; "
+                    + "sed -i 's/\r$//' " + VNC_DIR + "/install.sh " + VNC_DIR + "/uninstall.sh; "
+                    + "chmod 0755 " + VNC_DIR + "/install.sh " + VNC_DIR + "/uninstall.sh", true);
+            return core.guestFileExists(VNC_DIR + "/install.sh");
         } catch (java.io.IOException e) {
             return false;
+        } finally {
+            deleteStagingDir(staging);
         }
-        if (!stageAsset("install_xfce.sh", new java.io.File(staging, "install.sh"))) return false;
-        if (!stageAsset("uninstall_xfce.sh", new java.io.File(staging, "uninstall.sh"))) return false;
-        String from = guest.guestSharePath() + "/" + stagingName;
-        core.customChrootCommand("mkdir -p " + VNC_DIR + "; "
-                + "cp -f " + from + "/install.sh " + VNC_DIR + "/install.sh; "
-                + "cp -f " + from + "/uninstall.sh " + VNC_DIR + "/uninstall.sh; "
-                + "sed -i 's/\r$//' " + VNC_DIR + "/install.sh " + VNC_DIR + "/uninstall.sh; "
-                + "chmod 0755 " + VNC_DIR + "/install.sh " + VNC_DIR + "/uninstall.sh", true);
-        return core.guestFileExists(VNC_DIR + "/install.sh");
     }
 
     private boolean stageForChroot() {
         java.io.File staging = new java.io.File(context.getFilesDir(), ".stryker-vnc");
         try {
             com.zalexdev.stryker.engine.SafeStaging.ensureRealDir(staging);
+            if (!stageAsset("install_xfce.sh", new java.io.File(staging, "install.sh"))) return false;
+            if (!stageAsset("uninstall_xfce.sh", new java.io.File(staging, "uninstall.sh"))) return false;
+            String src = staging.getAbsolutePath();
+            String dst = Core.CHROOT_ROOT + VNC_DIR;
+            core.customCommand("mkdir -p " + dst + "; "
+                    + "cp -f " + src + "/install.sh " + dst + "/install.sh; "
+                    + "cp -f " + src + "/uninstall.sh " + dst + "/uninstall.sh; "
+                    + "sed -i 's/\r$//' " + dst + "/install.sh " + dst + "/uninstall.sh; "
+                    + "chmod 0755 " + dst + "/install.sh " + dst + "/uninstall.sh", true);
+            return core.guestFileExists(VNC_DIR + "/install.sh");
         } catch (java.io.IOException e) {
             return false;
+        } finally {
+            deleteStagingDir(staging);
         }
-        if (!stageAsset("install_xfce.sh", new java.io.File(staging, "install.sh"))) return false;
-        if (!stageAsset("uninstall_xfce.sh", new java.io.File(staging, "uninstall.sh"))) return false;
-        String src = staging.getAbsolutePath();
-        String dst = Core.CHROOT_ROOT + VNC_DIR;
-        core.customCommand("mkdir -p " + dst + "; "
-                + "cp -f " + src + "/install.sh " + dst + "/install.sh; "
-                + "cp -f " + src + "/uninstall.sh " + dst + "/uninstall.sh; "
-                + "sed -i 's/\r$//' " + dst + "/install.sh " + dst + "/uninstall.sh; "
-                + "chmod 0755 " + dst + "/install.sh " + dst + "/uninstall.sh", true);
-        return core.guestFileExists(VNC_DIR + "/install.sh");
+    }
+
+    /** Deletes a staging directory and its scripts; never follows a
+     *  planted symlink out of the share. */
+    private static void deleteStagingDir(java.io.File staging) {
+        if (staging == null) return;
+        if (com.zalexdev.stryker.engine.SafeStaging.isSymlink(staging)) {
+            staging.delete();
+            return;
+        }
+        java.io.File[] children = staging.listFiles();
+        if (children != null) {
+            for (java.io.File child : children) {
+                if (!com.zalexdev.stryker.engine.SafeStaging.isSymlink(child)
+                        && child.isDirectory()) {
+                    deleteStagingDir(child);
+                } else {
+                    child.delete();
+                }
+            }
+        }
+        staging.delete();
     }
 
     private boolean stageAsset(String assetName, java.io.File dest) {
