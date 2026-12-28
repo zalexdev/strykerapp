@@ -19,6 +19,7 @@ final class SshBootWatch {
 
     private GuestPort.Reach best;
     private String bestDetail = "";
+    private long sshSince;
     private boolean loggedIn;
     private boolean answered;
     private boolean consoleLogin;
@@ -52,6 +53,11 @@ final class SshBootWatch {
         GuestPort.Probe p = GuestPort.probe(port, PROBE_TIMEOUT_MS);
         note(p);
         return p.reach == GuestPort.Reach.SSH;
+    }
+
+    /** How long sshd has been answering, 0 while it is not. */
+    long sshAnsweringMs() {
+        return sshSince == 0 ? 0 : System.currentTimeMillis() - sshSince;
     }
 
     void afterLoginAttempt(boolean pong) {
@@ -111,6 +117,7 @@ final class SshBootWatch {
         if (p.reach == GuestPort.Reach.GUEST_CLOSED) {
             extend(GRACE_NETWORK_MS, "guest network is up, sshd is not listening yet");
         } else if (p.reach == GuestPort.Reach.SSH) {
+            sshSince = System.currentTimeMillis();
             extend(GRACE_SSHD_MS, "sshd answers on " + RootlessPaths.HOST_LOOPBACK + ":" + port
                     + " (" + p.detail + ")");
         }

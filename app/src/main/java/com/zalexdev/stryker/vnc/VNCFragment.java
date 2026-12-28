@@ -300,11 +300,13 @@ public class VNCFragment extends Fragment {
             if (!stageAsset("uninstall_xfce.sh", new java.io.File(staging, "uninstall.sh"))) return false;
             String from = guest.guestSharePath() + "/" + stagingName;
             core.customChrootCommand("mkdir -p " + VNC_DIR + "; "
+                                         + "rm -f " + VNC_DIR + "/install.sh " + VNC_DIR + "/uninstall.sh; "
                     + "cp -f " + from + "/install.sh " + VNC_DIR + "/install.sh; "
                     + "cp -f " + from + "/uninstall.sh " + VNC_DIR + "/uninstall.sh; "
                     + "sed -i 's/\r$//' " + VNC_DIR + "/install.sh " + VNC_DIR + "/uninstall.sh; "
                     + "chmod 0755 " + VNC_DIR + "/install.sh " + VNC_DIR + "/uninstall.sh", true);
-            return core.guestFileExists(VNC_DIR + "/install.sh");
+            return core.guestFileExists(VNC_DIR + "/install.sh")
+                  && core.guestFileExists(VNC_DIR + "/uninstall.sh");
         } catch (java.io.IOException e) {
             return false;
         } finally {
@@ -321,11 +323,13 @@ public class VNCFragment extends Fragment {
             String src = staging.getAbsolutePath();
             String dst = Core.CHROOT_ROOT + VNC_DIR;
             core.customCommand("mkdir -p " + dst + "; "
+                                   + "rm -f " + dst + "/install.sh " + dst + "/uninstall.sh; "
                     + "cp -f " + src + "/install.sh " + dst + "/install.sh; "
                     + "cp -f " + src + "/uninstall.sh " + dst + "/uninstall.sh; "
                     + "sed -i 's/\r$//' " + dst + "/install.sh " + dst + "/uninstall.sh; "
                     + "chmod 0755 " + dst + "/install.sh " + dst + "/uninstall.sh", true);
-            return core.guestFileExists(VNC_DIR + "/install.sh");
+            return core.guestFileExists(VNC_DIR + "/install.sh")
+                  && core.guestFileExists(VNC_DIR + "/uninstall.sh");
         } catch (java.io.IOException e) {
             return false;
         } finally {
@@ -659,39 +663,58 @@ public class VNCFragment extends Fragment {
                     textProgress.setVisibility(View.VISIBLE);
                     progress.setVisibility(View.VISIBLE);
                     progress.setIndeterminate(true);
-                    uninstallProcess = new AdvancedProcess(activity, context, "/CORE/VNC/uninstall.sh", true) {
-                        @Override
-                        public void onFinished(ArrayList<String> outputList) {
-                            if (!isSafe()) return;
-                            if (!isVNCInstalled()) {
-                                core.remove("vnc_installed_de");
-                                core.toaster("VNC server uninstalled.");
-                                vncNotInstalled();
+                    new Thread(() -> {
+                        // The copy in the chroot is as old as the VNC install, not as the app.
+                        if (!stageVncScripts()) {
+                            if (isSafe()) activity.runOnUiThread(() -> {
+                                if (!isSafe()) return;
+                                textProgress.setVisibility(View.GONE);
+                                progress.setVisibility(View.GONE);
+                                progress.setIndeterminate(false);
                                 unfreezeActivity();
-                            }
-                            textProgress.setVisibility(View.GONE);
-                            textProgress.setText("");
-                            progress.setVisibility(View.GONE);
-                            progress.setIndeterminate(false);
+                                showDialog("Uninstall failed",
+                                        "Could not stage the VNC helper scripts into the tool environment.");
+                            });
+                            return;
                         }
-
-                        @Override
-                        public void onNewLine(String line) {
-                            if (!isSafe()) return;
-                            textProgress.setText(line);
-                            if (line.contains("Error")) {
-                                showDialog("Uninstall failed", line);
-                            } else if (line.contains("Failed")) {
-                                showDialog("Uninstall warning", line);
-                            }
-                        }
-
-                        @Override
-                        public void onEvent(String line) {
-                        }
-                    };
+                        runUninstallProcess();
+                    }).start();
                 })
                 .show());
+    }
+
+    private void runUninstallProcess() {
+        uninstallProcess = new AdvancedProcess(activity, context, "/CORE/VNC/uninstall.sh", true) {
+            @Override
+            public void onFinished(ArrayList<String> outputList) {
+                if (!isSafe()) return;
+                if (!isVNCInstalled()) {
+                    core.remove("vnc_installed_de");
+                    core.toaster("VNC server uninstalled.");
+                    vncNotInstalled();
+                    unfreezeActivity();
+                }
+                textProgress.setVisibility(View.GONE);
+                textProgress.setText("");
+                progress.setVisibility(View.GONE);
+                progress.setIndeterminate(false);
+            }
+
+            @Override
+            public void onNewLine(String line) {
+                if (!isSafe()) return;
+                textProgress.setText(line);
+                if (line.contains("Error")) {
+                    showDialog("Uninstall failed", line);
+                } else if (line.contains("Failed")) {
+                    showDialog("Uninstall warning", line);
+                }
+            }
+
+            @Override
+            public void onEvent(String line) {
+            }
+        };
     }
 
     private void wireChangePassword() {
@@ -940,4 +963,4 @@ public class VNCFragment extends Fragment {
             }
         }
     }
-}
+  
