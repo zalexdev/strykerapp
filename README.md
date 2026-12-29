@@ -5,8 +5,9 @@
 StrykerOSS bundles a curated set of network, wireless and web security tools into a single rooted-Android application, exposing them through a unified, modern UI. It runs a Debian trixie (arm64) `chroot` under `/data/local/stryker/release` so heavyweight tools (Nmap, Metasploit, Nuclei, Hydra, SearchSploit, etc.) execute natively on the device — the same rootfs the rootless QEMU VM boots when root is unavailable. A built-in terminal (drawer → **Terminal**, or the **Stryker Terminal** launcher icon) drops straight into that chroot — no external shell app required.
 
 - **Package**: `com.zalexdev.stryker`
-- **Version**: 6.0
-- **Min SDK**: 24 (Android 7.0) · **Target SDK**: 28
+- **Version**: 6.5.1 (versionCode 651)
+- **Min SDK**: 24 (Android 7.0) · **Target SDK**: 37
+- **ABI**: arm64-v8a only
 - **License**: [GNU GPL v3.0](LICENSE) (bundled third-party components keep their own licenses — see in-app *About → Open-source licenses*)
 - **Project site**: [stryker.zalexdev.com](https://stryker.zalexdev.com)
 - **Channel**: [t.me/strykerapp](https://t.me/strykerapp) · **Chat**: [t.me/strykerchat](https://t.me/strykerchat)
@@ -71,9 +72,9 @@ Standard Android Gradle build. Java 8 sources, ndk-build for native code, R8 min
 
 Output APKs land in `app/build/outputs/apk/`.
 
-### Release signing
+### release signing
 
-Configure these in `~/.gradle/gradle.properties` (or pass via `-P` / environment):
+for a local signed build, set these values in `~/.gradle/gradle.properties` or in the environment:
 
 ```properties
 STRYKER_RELEASE_STORE_FILE=/path/to/keystore.jks
@@ -82,7 +83,48 @@ STRYKER_RELEASE_KEY_ALIAS=...
 STRYKER_RELEASE_KEY_PASSWORD=...
 ```
 
-If the variables are not set, the release build is left unsigned so CI / contributors can still produce an APK.
+without a keystore, Gradle leaves the release APK unsigned.
+Android requires the original signing key for updates.
+
+## releases
+
+Android CI builds an unsigned APK for each pull request and push to `main`.
+only a version tag can publish a release.
+the tag must point to a commit on `main` and match `versionName`.
+`6.5` and `v6.5` also match `6.5.0`, but not `6.5.1`.
+
+Release compares unsigned APKs from two runners before it signs either file.
+if the bytes differ, the release stops.
+use the same Git commit and repository as CI. Gradle includes the revision in `META-INF/version-control-info.textproto`.
+compare a local build with `Stryker.<version>-unsigned.apk`, not the signed APK.
+the APK includes prebuilt libraries and guest files, so this check does not reproduce those inputs from source.
+
+for signed releases, protect the release tags and set these GitHub Actions values:
+
+- secrets: `STRYKER_RELEASE_STORE_BASE64` (keystore contents, not a path), `STRYKER_RELEASE_STORE_PASSWORD`, `STRYKER_RELEASE_KEY_ALIAS`, `STRYKER_RELEASE_KEY_PASSWORD`
+- variable: `STRYKER_RELEASE_CERT_SHA256` (64 hex digits, no separators)
+
+without these settings, Release publishes only the unsigned APK and the R8 mapping.
+partial settings or a different certificate stop the release.
+only a signed APK can trigger a pull request for `stryker_manifest.json`.
+a retry checks the existing assets instead of replacing them.
+if an upload leaves a draft, check it before you retry. CI never publishes an existing draft.
+add release notes to the manifest pull request. a new version does not inherit the previous changelog.
+
+see [image builds](images/README.md#what-ci-does-with-this) for the Debian chroot and VM.
+
+### forks
+
+Gradle uses the GitHub `origin` for the manifest and repository links.
+without a GitHub remote it uses `zalexdev/strykerapp`.
+for a mirror or source archive, specify the same repository as CI:
+
+```sh
+./gradlew :app:assembleRelease --project-prop 'strykerRepo=<owner>/<repo>'
+```
+
+the manifest selects the repository for each asset, including shared upstream files.
+if the remote manifest fails, the APK uses the URLs, sizes and SHA-256 values from its own source revision.
 
 ---
 
@@ -145,7 +187,7 @@ When adding a feature:
 - Reuse `Core.java` helpers for SharedPreferences, SQLite, asset extraction and root process execution rather than re-rolling them.
 - Funnel root commands through `Core.generateSuProcess()` (direct `su` or chroot dispatch).
 - Match the existing Material 3 design language — `MaterialCardView`, `MaterialButton`, dashboard accent colors, monospace terminals.
-- Keep `targetSdk = 28` unless you are ready to migrate all storage / permission code paths.
+- If you change an artifact the app downloads at runtime (the chroot, the VM images), the matching `stryker_manifest.json` checksums are a reviewed PR — do not hand-edit them.
 
 ---
 

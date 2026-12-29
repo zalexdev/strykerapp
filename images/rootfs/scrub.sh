@@ -52,6 +52,8 @@ rm -rf "$TREE"/var/lib/apt/lists/*
 rm -f  "$TREE"/var/cache/apt/archives/*.deb
 rm -f  "$TREE"/var/cache/apt/*.bin
 rm -rf "$TREE"/var/cache/debconf/*.dat-old
+# ldconfig caches the builder's device and inode numbers here, not in /etc/ld.so.cache
+rm --force "$TREE/var/cache/ldconfig/aux-cache"
 
 before_share=$(du -sm "$TREE/usr/share" 2>/dev/null | cut -f1)
 rm -rf "$TREE"/usr/share/man/* "$TREE"/usr/share/doc/*/[!c]* \

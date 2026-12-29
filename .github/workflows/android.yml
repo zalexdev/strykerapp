@@ -2,32 +2,43 @@ name: Android CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          java-version: '17'
-          distribution: 'temurin'
-          cache: gradle
-
-      - name: Install SDK platform, build-tools, NDK and CMake
+          persist-credentials: false
+      - run: python3 -I -B -m unittest discover --start-directory images/tests
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '17.0.21+1.2' # Temurin 17.0.21.1+2
+          distribution: temurin
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platforms;android-37.0 build-tools;37.0.0 ndk;25.1.8937393 cmake;3.22.1'
+      # keep release credentials out of Gradle and compare builds before signing
+      - run: ./gradlew build --project-prop "strykerRepo=$GITHUB_REPOSITORY" --stacktrace
+      - name: collect the unsigned APK and R8 mapping
         run: |
-          SDKMANAGER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" "platforms;android-33" "build-tools;34.0.0" "ndk;25.1.8937393" "cmake;3.22.1"
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Build with Gradle
-        run: ./gradlew build --stacktrace
+          mkdir dist
+          cp app/build/outputs/apk/release/app-release-unsigned.apk dist/
+          cp app/build/outputs/mapping/release/mapping.txt dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact || 'app-release' }}
+          path: dist/
+          if-no-files-found: error

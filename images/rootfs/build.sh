@@ -6,27 +6,46 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 SUITE=${SUITE:-trixie}
 MIRROR=${MIRROR:-http://deb.debian.org/debian}
+SECURITY=http://security.debian.org/debian-security
+if [ -n "${SNAPSHOT:-}" ]; then
+	[[ $SNAPSHOT =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "invalid snapshot date"
+	MIRROR=https://snapshot.debian.org/archive/debian/$SNAPSHOT
+	SECURITY=https://snapshot.debian.org/archive/debian-security/$SNAPSHOT
+fi
 SIZE_MB=${SIZE_MB:-6144}
-TREE=${TREE:-$WORK_DIR/rootfs/tree}
-MNT=$WORK_DIR/rootfs/mnt
+# TREE can point to the kernel checkout, never use it for the disposable rootfs
+TREE=$WORK_DIR/rootfs/tree
 VMOUT=$OUT_DIR/vm
 
+# CHROOT_ONLY skips the 6 GB disk image and never reads a previous kernel build
+CHROOT_ONLY=${CHROOT_ONLY:-0}
+chroot_only() { [ "$CHROOT_ONLY" = 1 ]; }
+
 need_root
-need debootstrap mkfs.ext4 resize2fs e2fsck gzip tar chroot
+need debootstrap dpkg-query python3 gzip tar chroot
+KREL=
+MODDIR=
+if ! chroot_only; then
+	need mkfs.ext4 resize2fs e2fsck
+	[ -s "$VMOUT/kernel.release" ] || die "build the VM kernel first or set CHROOT_ONLY=1"
+	KREL=$(< "$VMOUT/kernel.release")
+	MODDIR=$VMOUT/modules/lib/modules/$KREL
+	[ -d "$MODDIR" ] && [ -s "$VMOUT/Image.config" ] || die "missing modules or config for $KREL"
+fi
 QEMU=$(command -v qemu-aarch64-static || true)
 [ -n "$QEMU" ] || die "missing qemu-aarch64-static (apt install qemu-user-static)"
-grep -q enabled /proc/sys/fs/binfmt_misc/qemu-aarch64 2>/dev/null || die \
+BINFMT_DIR=${BINFMT_DIR:-/proc/sys/fs/binfmt_misc}
+grep -q enabled "$BINFMT_DIR/qemu-aarch64" 2>/dev/null || die \
 "qemu-aarch64 binfmt is not registered, so the arm64 chroot cannot run.
   systemctl restart binfmt-support
   or: docker run --privileged --rm tonistiigi/binfmt --install arm64"
 
-mkdir -p "$WORK_DIR/rootfs" "$OUT_DIR" "$VMOUT" "$MNT"
+mkdir --parents "$WORK_DIR/rootfs" "$OUT_DIR" "$VMOUT"
 
 APT_CACHE=${APT_CACHE:-$WORK_DIR/apt-cache}
 mkdir -p "$APT_CACHE"
 
 cleanup() {
-	umount -l "$MNT" 2>/dev/null || true
 	umount -l "$TREE/var/cache/apt/archives" 2>/dev/null || true
 	for m in dev/pts dev proc sys; do
 		umount -l "$TREE/$m" 2>/dev/null || true
@@ -42,7 +61,7 @@ else
 	say "debootstrap $SUITE (stage 1)"
 	rm -rf "$TREE"
 	mkdir -p "$TREE/usr/bin"
-	debootstrap --arch=arm64 --foreign --variant=minbase \
+	debootstrap --arch=arm64 --foreign --variant=minbase --include=ca-certificates \
 		--cache-dir="$APT_CACHE" "$SUITE" "$TREE" "$MIRROR"
 fi
 
@@ -59,11 +78,12 @@ if [ "$REUSE" = 0 ]; then
 	mount --rbind /dev "$TREE/dev"
 	printf 'nameserver 1.1.1.1\n' > "$TREE/etc/resolv.conf"
 
-	cat > "$TREE/etc/apt/sources.list" <<EOF
-deb $MIRROR $SUITE main contrib non-free non-free-firmware
-deb $MIRROR ${SUITE}-updates main contrib non-free non-free-firmware
-deb http://security.debian.org/debian-security ${SUITE}-security main contrib non-free non-free-firmware
-EOF
+	sources() {
+		printf 'deb %s %s main contrib non-free non-free-firmware\n' \
+			"$1" "$SUITE" "$1" "${SUITE}-updates" "$2" "${SUITE}-security" \
+			> "$TREE/etc/apt/sources.list"
+	}
+	sources "${SNAPSHOT:+[check-valid-until=no] }$MIRROR" "${SNAPSHOT:+[check-valid-until=no] }$SECURITY"
 
 	printf '#!/bin/sh\nexit 101\n' > "$TREE/usr/sbin/policy-rc.d"
 	chmod +x "$TREE/usr/sbin/policy-rc.d"
@@ -75,9 +95,13 @@ EOF
 	chroot "$TREE" /bin/bash -c "
 		set -e
 		export DEBIAN_FRONTEND=noninteractive
-		apt-get update -qq
-		apt-get install -y --no-install-recommends $PKGS
+		apt-get --error-on=any update --quiet
+		apt-get install --assume-yes --no-install-recommends $PKGS
 	"
+	# the snapshot pins the build, not security updates on installed systems
+	if [ -n "${SNAPSHOT:-}" ]; then
+		sources http://deb.debian.org/debian http://security.debian.org/debian-security
+	fi
 
 	cleanup
 fi
@@ -88,11 +112,13 @@ for c in sshd ssh-keygen resize2fs e2fsck ps ip iw iptables mount sed grep \
          hostname aircrack-ng airodump-ng aireplay-ng airmon-ng reaver wash \
          bully pixiewps mdk4 hydra nmap macchanger hcxdumptool hcxpcapngtool \
          tcpdump socat python3 depmod modprobe; do
-	found=
-	for d in usr/sbin usr/bin sbin bin; do
-		[ -x "$TREE/$d/$c" ] && { found=1; break; }
-	done
-	[ -n "$found" ] || missing="$missing $c"
+	# Debian alternatives use absolute links into /etc/alternatives. Checking
+	# $TREE/usr/sbin/iptables from the host resolves those links against the
+	# host's /etc, so ask the guest shell instead.
+	# shellcheck disable=SC2016 # the guest expands $1
+	chroot "$TREE" /bin/sh -c \
+		'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; command -v "$1" >/dev/null 2>&1' sh "$c" ||
+		missing="$missing $c"
 done
 [ -z "$missing" ] || die "the image would be missing:$missing
   Each of these is called by the guest's init or by a screen in the app, so an
@@ -154,36 +180,22 @@ chroot "$TREE" systemctl enable ssh.service                          >/dev/null 
 
 mkdir -p "$TREE/etc/systemd/system/serial-getty@ttyAMA0.service.d"
 
-KREL=
-if [ -f "$VMOUT/kernel.release" ]; then
-	KREL=$(cat "$VMOUT/kernel.release")
-fi
-
-if [ -n "$KREL" ] && [ -d "$VMOUT/modules/lib/modules/$KREL" ]; then
-	bash "$HERE/prune-firmware.sh" "$TREE" "$VMOUT/modules/lib/modules/$KREL"
-else
-	warn "no module tree staged, so firmware cannot be pruned against it."
-	warn "The images will carry every firmware package in full (~190 MB)."
-fi
-
+# prune-firmware.sh uses its static list when CHROOT_ONLY skips the module tree
+bash "$HERE/prune-firmware.sh" "$TREE" "${MODDIR:-}"
 bash "$HERE/scrub.sh" "$TREE"
+bash "$HERE/audit.sh" "$TREE"
+dpkg-query --admindir="$TREE/var/lib/dpkg/" --show > "$OUT_DIR/packages.tsv"
 
 say "packing the chroot tarball"
-rm -f "$OUT_DIR/chroot64-debian.tar.gz"
-tar --create --directory="$TREE" \
-    --owner=root --group=root --numeric-owner \
-    --mtime="@$SOURCE_DATE_EPOCH" --sort=name --format=gnu \
-    --transform='s,^\./,release/,' --transform='s,^\.$,release,' \
-    . | gz > "$OUT_DIR/chroot64-debian.tar.gz"
-first=$( { tar tzf "$OUT_DIR/chroot64-debian.tar.gz" || true; } | head -1 )
-case "$first" in
-	release/*|release) info "tarball root: $first" ;;
-	*) die "the tarball starts with '$first', not 'release/'. The app unpacks to
-  /data/local/stryker and then looks for release/usr inside it." ;;
-esac
+pack_chroot "$OUT_DIR/chroot64-debian.tar.gz" "$TREE"
+python3 -I "$HERE/../lib/check-chroot.py" "$OUT_DIR/chroot64-debian.tar.gz"
 record_artifact "$OUT_DIR/chroot64-debian.tar.gz"
 
-if [ -n "$KREL" ] && [ -d "$VMOUT/modules/lib/modules/$KREL" ]; then
+if chroot_only; then
+	exit 0
+fi
+
+build_initrd() {
 	say "installing kernel modules ($KREL)"
 	mkdir -p "$TREE/lib/modules"
 	rm -rf "$TREE"/lib/modules/*
@@ -214,37 +226,24 @@ EOF
 	record_artifact "$VMOUT/initrd.img"
 	umount -l "$TREE/proc" 2>/dev/null || true
 	info "initrd: $(human "$(stat -c%s "$VMOUT/initrd.img")")"
-else
-	warn "no kernel modules staged at $VMOUT/modules -- run images/kernel/build-vm.sh first."
-	warn "The VM image will be built without /lib/modules and without an initrd,"
-	warn "which is exactly the state that produced issue #82."
-fi
+}
+build_initrd
 
 say "packing the VM image (${SIZE_MB} MB, then shrunk)"
 IMG=$VMOUT/rootfs.img
-rm -f "$IMG" "$IMG.gz"
-truncate -s "${SIZE_MB}M" "$IMG"
-mkfs.ext4 -q -F -L stryker -U "$(cat /proc/sys/kernel/random/uuid)" "$IMG"
-mount -o loop "$IMG" "$MNT"
-cp -a "$TREE"/. "$MNT"/
-mkdir -p "$MNT"/{dev,proc,sys,tmp,host,sdcard/Stryker}
-chmod 1777 "$MNT/tmp"
-mknod "$MNT/dev/console" c 5 1 2>/dev/null || true
-mknod "$MNT/dev/null"    c 1 3 2>/dev/null || true
-mknod "$MNT/dev/tty"     c 5 0 2>/dev/null || true
-sync
-umount "$MNT"
-
-before=$(stat -c%s "$IMG")
-e2fsck -fp "$IMG" >/dev/null 2>&1 || true
-resize2fs -M "$IMG" >/dev/null 2>&1
-blocks=$(dumpe2fs -h "$IMG" 2>/dev/null | awk -F: '/Block count/ {print $2+0}')
-bs=$(dumpe2fs -h "$IMG" 2>/dev/null | awk -F: '/Block size/ {print $2+0}')
-truncate -s $((blocks * bs)) "$IMG"
-e2fsck -fp "$IMG" >/dev/null 2>&1 || true
+# stable per chroot and kernel, without sharing one UUID across all releases
+seed=$(sha256_of "$OUT_DIR/chroot64-debian.tar.gz")
+seed=$(printf '%s:%s' "$seed" "$KREL" | sha256sum)
+uuid=${seed:0:8}-${seed:8:4}-${seed:12:4}-${seed:16:4}-${seed:20:12}
+mkdir --parents "$TREE"/{dev,proc,sys,tmp,host,sdcard/Stryker}
+chmod 1777 "$TREE/tmp"
+[ -c "$TREE/dev/console" ] || mknod "$TREE/dev/console" c 5 1
+[ -c "$TREE/dev/null" ] || mknod --mode=666 "$TREE/dev/null" c 1 3
+[ -c "$TREE/dev/tty" ] || mknod --mode=666 "$TREE/dev/tty" c 5 0
+pack_ext4 "$TREE" "$IMG" "$SIZE_MB" "$uuid"
 
 say "compressing"
-gz -c "$IMG" > "$VMOUT/rootfs.imgz"
+gz < "$IMG" > "$VMOUT/rootfs.imgz"
 record_artifact "$VMOUT/rootfs.imgz"
 
 cleanup
@@ -252,7 +251,7 @@ trap - EXIT
 
 printf '\n'
 printf '%-26s %s\n' "chroot tarball:" "$(human "$(stat -c%s "$OUT_DIR/chroot64-debian.tar.gz")")"
-printf '%-26s %s\n' "vm image, unshrunk:" "$(human "$before")"
+printf '%-26s %s\n' "vm image, unshrunk:" "${SIZE_MB} MiB"
 printf '%-26s %s\n' "vm image, shrunk:" "$(human "$(stat -c%s "$IMG")")"
 printf '%-26s %s\n' "vm image, compressed:" "$(human "$(stat -c%s "$VMOUT/rootfs.imgz")")"
 [ -f "$VMOUT/initrd.img" ] && printf '%-26s %s\n' "initrd:" "$(human "$(stat -c%s "$VMOUT/initrd.img")")"

@@ -1,0 +1,101 @@
+name: Release
+
+# the tag names the release and the asset: 6.5 -> Stryker.6.5.apk
+on:
+  push:
+    tags: ['[0-9]*.*', 'v[0-9]*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  apk:
+    if: github.ref_type == 'tag'
+    strategy:
+      matrix:
+        artifact: [first, second]
+    uses: ./.github/workflows/android.yml
+    with:
+      artifact: ${{ matrix.artifact }}
+
+  release:
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      TAG: ${{ github.ref_name }}
+      APK: builds/first/app-release-unsigned.apk
+    steps:
+      # apply the manifest diff to main, not the older tag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: builds/
+      - name: compare both APKs and check the tag against the APK
+        run: |
+          cmp "$APK" builds/second/app-release-unsigned.apk
+          [[ $TAG =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          version=$("$analyzer" manifest version-name "$APK")
+          code=$("$analyzer" manifest version-code "$APK")
+          short=${TAG#v}
+          if [[ $version != "$short" && ( $short == *.*.* || $version != "$short.0" ) ]]; then
+            printf '::error::tag %s does not match versionName %s\n' "$TAG" "$version"
+            exit 1
+          fi
+          [[ $code =~ ^[1-9][0-9]*$ ]]
+          printf 'VERSION=%s\nCODE=%s\nASSET=Stryker.%s.apk\n' "$version" "$code" "$short" >> "$GITHUB_ENV"
+      - name: check the release key before any OTA update
+        env:
+          KEYSTORE: ${{ secrets.STRYKER_RELEASE_STORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STRYKER_RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.STRYKER_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.STRYKER_RELEASE_KEY_PASSWORD }}
+          CERT: ${{ vars.STRYKER_RELEASE_CERT_SHA256 }}
+        run: |
+          mkdir dist
+          cp "$APK" "dist/${ASSET%.apk}-unsigned.apk"
+          cp builds/first/mapping.txt "dist/${ASSET%.apk}-mapping.txt"
+          if [[ -z $KEYSTORE$STORE_PASSWORD$KEY_ALIAS$KEY_PASSWORD$CERT ]]; then
+            printf 'no signing key configured, skip OTA\n'
+            exit 0
+          fi
+          : "${KEYSTORE:?}" "${STORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}" "${CERT:?}"
+          key=$(mktemp)
+          trap 'rm -- "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "dist/$ASSET" "$APK"
+          certs=$("$signer" verify --print-certs "dist/$ASSET")
+          [[ $CERT =~ ^[[:xdigit:]]{64}$ ]]
+          [[ $certs == *"Signer #1 certificate SHA-256 digest: ${CERT,,}"* ]]
+      - name: prepare the app block only for a verified release key
+        run: |
+          if [[ -f dist/$ASSET ]]; then
+            python3 -I images/lib/update-manifest.py stryker_manifest.json \
+              --app "dist/$ASSET" --app-version-code "$CODE" --app-version-name "$VERSION" \
+              --app-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$ASSET"
+          fi
+          sha256sum dist/*.apk
+      - name: create the release without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/scripts/release.sh --verify-tag --generate-notes \
+            --title "Stryker $TAG" -- dist/*.apk dist/*-mapping.txt
+          if [[ -f dist/$ASSET ]]; then
+            .github/scripts/manifest-pr.sh "manifest/stryker-$TAG-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              "manifest: Stryker $VERSION ($CODE)"
+          fi

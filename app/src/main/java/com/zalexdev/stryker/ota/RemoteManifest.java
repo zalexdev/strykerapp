@@ -23,7 +23,8 @@ public final class RemoteManifest {
         }
 
         public boolean isUsable() {
-            return url != null && url.startsWith("https://");
+            return url != null && url.startsWith("https://") && size > 0
+                    && sha256 != null && sha256.matches("[0-9a-fA-F]{64}");
         }
     }
 
@@ -109,6 +110,14 @@ public final class RemoteManifest {
     public final List<News> news = new ArrayList<>();
     public final List<NotificationItem> notifications = new ArrayList<>();
 
+    public static RemoteManifest fallback() {
+        try {
+            return fromJson(com.zalexdev.stryker.BuildConfig.FALLBACK_MANIFEST);
+        } catch (JSONException e) {
+            throw new IllegalStateException("invalid fallback manifest", e);
+        }
+    }
+
     public static RemoteManifest fromJson(String json) throws JSONException {
         JSONObject root = new JSONObject(json);
         RemoteManifest manifest = new RemoteManifest();
@@ -117,9 +126,7 @@ public final class RemoteManifest {
         JSONObject core = root.optJSONObject("core");
         if (core != null) {
             JSONObject debian = pickForThisBuild(core, "debian_v2", "debian");
-            if (debian != null
-                    && com.zalexdev.stryker.BuildConfig.VERSION_CODE
-                       >= debian.optInt("min_version_code", 0)) {
+            if (debian != null) {
                 manifest.coreVersion = debian.optString("version", core.optString("version", ""));
                 manifest.chroot64 = asset(debian.optJSONObject("chroot64"));
             } else {
@@ -193,12 +200,13 @@ public final class RemoteManifest {
     }
 
     private static JSONObject pickForThisBuild(JSONObject parent, String preferred, String fallback) {
-        JSONObject p = parent.optJSONObject(preferred);
-        if (p != null
-                && com.zalexdev.stryker.BuildConfig.VERSION_CODE >= p.optInt("min_version_code", 0)) {
-            return p;
+        for (String key : new String[]{preferred, fallback}) {
+            JSONObject block = parent.optJSONObject(key);
+            if (block != null && com.zalexdev.stryker.BuildConfig.VERSION_CODE >= block.optInt("min_version_code", 0)) {
+                return block;
+            }
         }
-        return parent.optJSONObject(fallback);
+        return null;
     }
 
     private static Asset asset(JSONObject o) {
